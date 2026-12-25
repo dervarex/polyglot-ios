@@ -28,7 +28,7 @@ apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
   dpkg-dev openjdk-25-jdk-headless build-essential autoconf zip unzip file ca-certificates patch \
   libasound2-dev libcups2-dev libfontconfig-dev libfreetype-dev libx11-dev libxext-dev libxrender-dev \
-  libxrandr-dev libxtst-dev libxt-dev
+  libxrandr-dev libxtst-dev libxt-dev libpcsclite-dev
 VER=$(dpkg-query -W -f '${Version}' openjdk-25-jre-headless)
 JH=/usr/lib/jvm/java-25-openjdk-arm64
 mkdir -p /src && cd /src
@@ -39,7 +39,7 @@ patch -p1 < "$HERE/r18-reserved.patch"
 grep -n "R18_RESERVED" src/hotspot/cpu/aarch64/globalDefinitions_aarch64.hpp
 UPSTREAM=$(sed -n 's/^JAVA_RUNTIME_VERSION="\(.*\)"/\1/p' $JH/release)
 bash configure --with-jvm-variants=server --with-boot-jdk=$JH --with-debug-level=release \
-  --with-native-debug-symbols=none --disable-warnings-as-errors --enable-headless-only \
+  --with-native-debug-symbols=none --disable-warnings-as-errors --enable-headless-only --with-pcsclite=system \
   --with-version-string="${UPSTREAM%%-*}-polyglot-r18"
 make hotspot JOBS="$(nproc)"
 find build -name libjvm.so -not -path '*gtest*' -exec ls -la {} +
