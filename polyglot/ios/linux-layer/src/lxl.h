@@ -93,7 +93,8 @@ int code_detached(void);
 long code_missing(void);             /* loads since then that found no prepared code memory */
 long code_launch(void);              /* this launch's number in the plan */
 void code_fit_stats(long *fitted, long *missed);
-size_t code_image_len(int fd);   /* what ld.so maps of an ELF file at once (0: not one) */
+size_t code_image_len(int fd);
+int code_resv_fits(int fd, size_t len);   /* len: what ld.so reserves for fd's image? */   /* what ld.so maps of an ELF file at once (0: not one) */
 void code_new_file(const char *host);   /* a file renamed into place (ELF: maybe prepared next launch) */
 void code_closing(int fd);              /* a host fd being closed (written ELF files, as above) */
 void code_missed(void);   /* a JIT commit found no code memory (counted by code_missing) */

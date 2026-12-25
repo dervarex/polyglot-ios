@@ -525,6 +525,11 @@ size_t code_image_len(int fd) {
     struct layout L;
     return layout_of(fd, &L) == 0 ? (size_t)L.extent : 0;
 }
+/* is len what ld.so reserves for fd's image (the image and up to two alignments more)? */
+int code_resv_fits(int fd, size_t len) {
+    struct layout L;
+    return layout_of(fd, &L) == 0 && len >= L.extent && len <= L.extent + 2 * L.align + 65536;
+}
 
 /* can the image of L start at p in span s (the loader reserving len bytes there): its code segments on code memory
  * (not the stub pools), everything else off it */

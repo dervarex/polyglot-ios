@@ -608,7 +608,10 @@ static __thread int elf_pending_fd;   /* from this file */
 
 static long sys_read(int fd, uint8_t *buf, size_t n, long off, int positional) {
     ssize_t r = positional ? pread(fd, buf, n, (off_t)off) : read(fd, buf, n);
-    if (r >= 64 && !memcmp(buf, "\177ELF", 4)) elf_pending = 1, elf_pending_fd = fd;
+    /* (ld.so reads a library's first 832 bytes; a program reading an ELF file, rustup copying itself, does too:
+     * the reservation that follows must also be the size ld.so asks for that file, see sys_mmap) */
+    if (r >= 64 && !memcmp(buf, "\177ELF", 4) && (positional ? off == 0 : lseek(fd, 0, SEEK_CUR) == r))
+        elf_pending = 1, elf_pending_fd = fd;
     return R(r);
 }
 
@@ -714,7 +717,8 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int lflags, int fd, 
     }
     /* a code cache reservation kept from an earlier program (jit.c), with its JIT regions; other programs' mappings
      * never go over one */
-    int resv = fd < 0 && prot == PROT_NONE && !(flags & MAP_FIXED) && !noreplace && !addr && !elf_pending;
+    int elfres = fd < 0 && prot == PROT_NONE && elf_pending && code_resv_fits(elf_pending_fd, mlen);   /* ld.so's, for a library */
+    int resv = fd < 0 && prot == PROT_NONE && !(flags & MAP_FIXED) && !noreplace && !addr && !elfres;
     if (resv) {
         uint64_t k = jit_take_reservation(mlen);
         if (k) {
@@ -734,7 +738,7 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int lflags, int fd, 
     int elf0 = !(flags & MAP_FIXED) && !noreplace &&
                ((fd >= 0 && ((off == 0 && is_elf(fd) && !(flags & MAP_SHARED) && (mlen == code_image_len(fd) || (prot & PROT_EXEC))) ||
                              (prot & PROT_EXEC))) ||
-                (fd < 0 && prot == 0 && elf_pending));
+                elfres);
     if (elf0 || fd >= 0) elf_pending = 0;   /* (ld.so may allocate something in between) */
     uint8_t *p;
 

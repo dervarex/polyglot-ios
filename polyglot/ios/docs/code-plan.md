@@ -115,6 +115,11 @@ Bugs the Mac run found that qemu had hidden (fixed 2026-12-25):
   detach the mapping failed (ldconfig then skipped libnettle, and apt's sqv failed with "version `NETTLE_8' not
   found"). Now only a private mapping exactly as long as the image (what ld.so maps) is a load
   (`code_image_len`; rustc's memmap2 and ldconfig map shared).
+- lxl took a no-access anonymous mapping right after an ELF header was read for ld.so's reservation of a
+  library. rustup copies its own binary (reads ELF bytes), and a thread's reservation after that became a
+  library span: after the detach that failed ("a program needs code memory", no file name, so no relaunch could
+  fix it) and rustup-init panicked in rayon. Now the header must be read from offset 0 and the reservation must
+  be the size ld.so asks for that file (image plus up to two alignments, `code_resv_fits`).
 - Stubs went into the first pool in reach, often a neighbouring span's, so what a span's pools "used" depended
   on what was loaded next to it, and the plan's pool sizes did not fit the next launch. Now the closest pool
   with room is taken (the file's own).
