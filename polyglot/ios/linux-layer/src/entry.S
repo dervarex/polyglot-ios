@@ -296,4 +296,12 @@ SYM(lxl_jit26_prepare):
     mov     x16, #1
     brk     #0xf00d
     ret
+
+    .p2align 4
+    .globl SYM(lxl_jit26_detach)
+/* void lxl_jit26_detach(void): command 0 tells universal.js to detach (gdb-remote D); the program goes on */
+SYM(lxl_jit26_detach):
+    mov     x16, #0
+    brk     #0xf00d
+    ret
 #endif

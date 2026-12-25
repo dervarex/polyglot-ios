@@ -35,9 +35,11 @@ final class AppModel {
     var showGoToLine = false
     var message: String?            // an alert
     var lxlLog: [String] = []
+    var needsRelaunch = false        // a program found no code memory: the next launch through StikDebug prepares it
     var settings = EditorSettings.load()
 
     static let jitProbeKey = "jitProbeRunning"
+    static let pendingKey = "pendingInstalls"   // installs that stopped for a relaunch: they go on after it
 
     init(demo: Bool) {
         self.demo = demo
@@ -91,7 +93,8 @@ final class AppModel {
         }
         checkJit()
         guard case .starting = phase else { return }
-        if linux.extracted && linux.setUp {
+        linux.prepareCodeMemory()
+        if linux.extracted {   // (set up, or unpacked and setting up was stopped by a relaunch: it goes on)
             await setUpDebian()
         } else {
             phase = .needsDebian
@@ -101,6 +104,30 @@ final class AppModel {
     func appendLog(_ s: String) {
         lxlLog.append(s)
         if lxlLog.count > 2000 { lxlLog.removeFirst(lxlLog.count - 2000) }
+        if !needsRelaunch, let linux, linux.missingCode > 0 {
+            needsRelaunch = true
+            linux.savePlan()   // (written now, in case Polyglot is ended rather than sent to the background)
+        }
+    }
+
+    /// Polyglot goes to the background (it may be ended there): lxl's plan is written.
+    func willLeave() { linux?.savePlan() }
+
+    /// the languages a relaunch stopped installing, for the banner ("Rust and Java")
+    var pendingNames: String {
+        let names = pending.compactMap { languages[$0]?.name }
+        return names.count < 2 ? names.joined() : names.dropLast().joined(separator: ", ") + " and " + names.last!
+    }
+
+    private var pending: [String] {
+        get { UserDefaults.standard.stringArray(forKey: AppModel.pendingKey) ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: AppModel.pendingKey) }
+    }
+
+    /// Installs a relaunch stopped: started again once Debian is ready.
+    private func resumePending() {
+        for id in pending where installed[id] != true && languages[id] != nil { install(id) }
+        pending = pending.filter { installed[$0] != true && installing.contains($0) }
     }
 
     /// Asks lxl for executable memory. The debugger's way can end the app when StikDebug's script is missing:
@@ -134,6 +161,7 @@ final class AppModel {
             }
             phase = .ready
             await refreshStatus()
+            resumePending()
         } catch {
             phase = .failed(error.localizedDescription)
         }
@@ -154,19 +182,30 @@ final class AppModel {
         guard !installing.contains(id) else { return }
         installing.insert(id)
         installLog[id] = ""
+        if !pending.contains(id) { pending.append(id) }
         // apt prints a lot: the page showing the log is updated a few times a second, not for every piece
         let batch = OutputBatch { text in
             var log = (self.installLog[id] ?? "") + text
             if log.count > 400_000 { log = String(log.suffix(300_000)) }
             self.installLog[id] = log
         }
+        let missingBefore = linux?.missingCode ?? 0
         Task {
             let ok = await toolchains.install(id) { text in batch.add(text) }
             batch.flushNow()
             installing.remove(id)
             versions[id] = nil
             await refreshStatus()
-            if !ok { message = "Installing \(languages[id]?.name ?? id) failed. The log is on the language's page." }
+            let name = languages[id]?.name ?? id
+            // A program of the install found no code memory: it runs again after the relaunch (apt then has nothing
+            // to do; Java, which falls back to its interpreter then, gets its JIT back).
+            let short = (linux?.missingCode ?? 0) > missingBefore
+            if !short { pending.removeAll { $0 == id } }
+            if short {
+                message = "\(name) needs code memory that this launch did not prepare. Close Polyglot and open it again through StikDebug: the install finishes then."
+            } else if !ok {
+                message = "Installing \(name) failed. The log is on the language's page."
+            }
             workspace?.toolchainInstalled()
         }
     }

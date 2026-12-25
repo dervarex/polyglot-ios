@@ -345,6 +345,7 @@ struct start { char prog[4096]; char **argv; int argc; char *env[256]; int envc;
  * the first process and every execve */
 _Noreturn void lxl_exec_image(const char *prog, int argc, char **argv, int envc, char **envp) {
     struct image m, in;
+    code_loading(prog);
     load(prog, &m);
     struct image *interp = NULL;
     if (m.interp[0]) { load(m.interp, &in); interp = &in; }
@@ -383,6 +384,11 @@ int lxl_run(const struct lxl_run_opts *o) {
     if (o->root) {
         if (!realpath(o->root, lxl_root)) { lxl_log("root %s: %s", o->root, strerror(errno)); pthread_mutex_unlock(&one); return -1; }
         if (!strcmp(lxl_root, "/")) lxl_root[0] = 0;
+    }
+    static int planned;   /* (tests: LXL_PLAN=file prepares it before the first program, LXL_DETACH=1 then lets go) */
+    if (!planned++ && code_txm()) {
+        if (getenv("LXL_PLAN")) code_plan_prepare(getenv("LXL_PLAN"), NULL, 0);
+        if (getenv("LXL_DETACH")) code_detach();
     }
     if (o->cwd) snprintf(lxl_cwd, sizeof lxl_cwd, "%s", o->cwd);
     else if (lxl_root[0]) strcpy(lxl_cwd, "/");
@@ -433,6 +439,9 @@ int lxl_run(const struct lxl_run_opts *o) {
         if (jr) lxl_log("JIT memory: %ld regions, %llu MB; %ld stores and %ld dc zva done through the alias; %ld commits "
                         "into existing regions; %ld store places patched", jr, (unsigned long long)(jb >> 20), js, jz, jc,
                         code_store_sites());
+        long fitted, missed;
+        code_fit_stats(&fitted, &missed);
+        if (fitted || missed) lxl_log("loads into another file's prepared code memory: %ld; loads that found none: %ld", fitted, missed);
         long kept, taken, spared;
         jit_keep_stats(&kept, &taken, &spared);
         if (kept || taken || spared)
@@ -448,6 +457,7 @@ int lxl_run(const struct lxl_run_opts *o) {
         }
     }
     sys_release_program();
+    if (code_txm()) code_plan_save(1);
     pthread_mutex_unlock(&one);
     return code;
 }
@@ -554,6 +564,10 @@ int lxl_wait(long pid, int timeout_ms, int *code) {
 
 void lxl_signal(long pid, int sig) { sys_signal_group(pid, sig, 1); }
 void lxl_dump(void) { sys_dump_threads(); }
+int lxl_plan_prepare(const char *path, char *msg, size_t msgsz) { return code_plan_prepare(path, msg, msgsz); }
+void lxl_detach(void) { code_detach(); }
+long lxl_missing(void) { return code_missing(); }
+void lxl_plan_save(void) { code_plan_save(1); }
 
 #ifndef LXL_NO_MAIN
 int main(int argc, char **argv) {

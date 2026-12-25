@@ -55,10 +55,11 @@ Shared with Android: the language recipes in `../app/src/main/assets/languages/<
 | [architecture.md](docs/architecture.md) | How the app, lxl and Debian fit together; the app's code layout; what happens on first start, install, run, terminal, language server |
 | [build.md](docs/build.md) | Building the app, lxl and the guest helpers; XcodeGen; CI workflows; what can be checked on Linux |
 | [device.md](docs/device.md) | Running on an iPad: LiveContainer, StikDebug, JIT on iOS 26+ (TXM), what the user sees |
+| [code-plan.md](docs/code-plan.md) | Code memory prepared at launch from what earlier launches used, then StikDebug let go; relaunching for new programs |
 | [languages.md](docs/languages.md) | The iOS override format, adding or changing a language, what cannot run and why |
 | [testing.md](docs/testing.md) | lxl's test programs, the session/terminal test, the e2e run, the LxlTest app, screenshots |
 | [troubleshooting.md](docs/troubleshooting.md) | Known failures with their cause and fix |
-| [jvm.md](docs/jvm.md) | Java on iPad: the Zero interpreter now, what a JIT through the debugger would take later |
+| [jvm.md](docs/jvm.md) | Java on iPad: HotSpot with its JIT through lxl (since 2026-12-25), the Zero interpreter as `java -zero` |
 
 Related knowledge (facts found along the way): `knowledge/apple/` (iOS JIT, TXM, arm64 registers, iOS builds),
 `knowledge/linux/` (Debian, glibc, ELF), `knowledge/languages/`.

@@ -368,6 +368,10 @@ struct SettingsSheet: View {
                 Section("Linux") {
                     if let l = app.linux {
                         LabeledContent("Code memory", value: l.jitMessage)
+                        if l.detached {
+                            LabeledContent("Prepared at launch", value: l.planMessage.isEmpty ? "–" : l.planMessage)
+                            LabeledContent("Debugger", value: "let go after that" + (app.needsRelaunch ? "; a relaunch prepares more" : ""))
+                        }
                         LabeledContent("Debian", value: l.setUp ? "Debian 13 (trixie), arm64" : "not set up")
                         LabeledContent("Projects", value: "Files → On My iPad → Polyglot → Projects")
                     } else {

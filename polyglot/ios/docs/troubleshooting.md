@@ -4,6 +4,18 @@ Each entry: what you see → why → what fixed it (or what to do). Newest first
 
 ## lxl messages
 
+**`lxl: … needs code memory that was not prepared at launch`**, **`JIT memory … was not prepared at launch`**,
+banner "Relaunch Polyglot through StikDebug"
+Normal after something new (a language install, a program never run before): lxl prepares code memory only at
+launch ([code-plan.md](code-plan.md)). Close Polyglot and open it through StikDebug again; the launch log
+(Settings → lxl log) then says "prepared N MB … in M spans". If the same program keeps failing after relaunches,
+look in `Application Support/Linux/lxl-plan.txt` for its `s` or `w` lines (and `LXL_PLAN_MAX_MB`, default 1536:
+the budget may be used up).
+
+**SIGTRAP (signal 5) at `brk #0xf00d` with x16 = 1**, the app frozen for about 2 minutes before
+A request to the debugger got no answer. Since the code plan this can only happen at launch. If it does: is
+StikDebug still in the foreground while Polyglot starts, and is its script assigned to Polyglot?
+
 **`lxl: system call N not supported (ENOSYS)`**
 The program used a Linux system call lxl does not implement. The program usually copes (falls back) or fails.
 Look up N in `src/linux_abi.h` or the kernel's `include/uapi/asm-generic/unistd.h` (arm64 uses the generic

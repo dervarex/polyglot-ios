@@ -88,6 +88,12 @@ are case-sensitive, and Debian has files differing only in case). It then runs e
   the iPad (`LXL_FAKE_TXM=1`: JIT store places get stubs only in that mode). From here:
   `public/sync.sh --run e2e --only java --txm`. A step whose JVM crashed gets its `hs_err_pid*.log` appended
   to its log (registers, si_addr, the code around pc).
+- Input `plan: 1` (`sync.sh --plan`, implies `--txm`): as the app since 2026-12-25 ([code-plan.md](code-plan.md)).
+  Every lxl run is a launch that prepares the code plan (`work/lxl-plan.txt`, starting empty) and lets the fake
+  debugger go at once. A step that found code memory missing runs once more (the relaunch); the summary lists
+  those steps, and `logs/lxl-plan.txt` is the plan at the end. The lxl workflow (`ci/macos.sh`) does the same for
+  hello, spawn, rustc, cargo, jit and fault (`*-plan`, `*-plan-2` after a relaunch). `jit-plan` fails one check
+  by design: mprotect of plain memory to exec cannot work after the detach.
 - Artifact `ios-e2e`: `results.txt` (RESULT lines), `e2e.txt` (all output), `logs/NNN-<step>.txt` (each step's
   full output). A crashing step also shows "lxl lines:", lxl's own messages from that step.
 - A failed `dpkg` step is retried once with `dpkg --configure -a && apt-get -y -f install`.

@@ -60,6 +60,11 @@ int pg_jit_prepare(int allow_debugger_probe, char *msg, size_t msgsz) {
 #endif
 }
 
+int pg_plan_prepare(const char *plan, char *msg, size_t msgsz) { return lxl_plan_prepare(plan, msg, msgsz); }
+void pg_detach(void) { lxl_detach(); }
+long pg_missing(void) { return lxl_missing(); }
+void pg_plan_save(void) { lxl_plan_save(); }
+
 int pg_session_open(const char *root) { return lxl_session_open(root); }
 int pg_mount(const char *guest, const char *host) { return lxl_mount(guest, host); }
 

@@ -19,7 +19,36 @@ struct MainView: View {
         .sheet(isPresented: $app.showNewProject) { NewProjectSheet() }
         .sheet(isPresented: $app.showLanguages) { LanguagesSheet() }
         .sheet(isPresented: $app.showSettings) { SettingsSheet() }
+        .overlay(alignment: .top) { if app.needsRelaunch { RelaunchBanner().padding(.top, 8) } }
     }
+}
+
+/// A program needed code memory this launch did not prepare: the next launch through StikDebug does.
+struct RelaunchBanner: View {
+    @Environment(AppModel.self) private var app
+    @State private var hidden = false
+
+    var body: some View {
+        if !hidden {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "arrow.clockwise.circle.fill").font(.title2).foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Relaunch Polyglot through StikDebug").font(.headline)
+                    Text(RelaunchBanner.why + (app.pendingNames.isEmpty ? "" : " \(app.pendingNames) goes on installing then."))
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Button { hidden = true } label: { Image(systemName: "xmark") }.buttonStyle(.glass).accessibilityLabel("Hide")
+            }
+            .padding(16)
+            .frame(maxWidth: 620)
+            .glassEffect(.regular, in: .rect(cornerRadius: 22))
+            .padding(.horizontal)
+        }
+    }
+
+    static let why = "A program needed code memory that was not prepared at this launch. iOS lets Polyglot get code memory only "
+        + "while StikDebug is attached, so Polyglot asks for all of it right at launch and then lets StikDebug go. "
+        + "Close Polyglot (swipe it away) and open it again through StikDebug: the next launch prepares it."
 }
 
 struct WelcomeView: View {

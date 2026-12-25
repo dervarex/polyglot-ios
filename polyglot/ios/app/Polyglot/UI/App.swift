@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct PolyglotApp: App {
     @State private var model = AppModel(demo: ProcessInfo.processInfo.arguments.contains("-demo"))
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -10,6 +11,7 @@ struct PolyglotApp: App {
                 .environment(model)
                 .task { await model.start() }
         }
+        .onChange(of: scenePhase) { _, phase in if phase == .background { model.willLeave() } }
         .commands { AppCommands(model: model) }
     }
 }
@@ -138,6 +140,16 @@ struct SetupView: View {
                     ShareLink(item: app.lxlLog.joined(separator: "\n")) { Label("Share Log", systemImage: "square.and.arrow.up") }
                         .buttonStyle(.glass)
                 }
+            }
+        case .failed(let msg) where app.needsRelaunch:
+            card {
+                Label("Relaunch Polyglot through StikDebug", systemImage: "arrow.clockwise.circle.fill").font(.headline).foregroundStyle(.orange)
+                Text(RelaunchBanner.why + " Setting up Debian goes on then.")
+                DisclosureGroup("What happened") {
+                    ScrollView { Text(msg).font(.system(.caption, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                        .frame(maxHeight: 160)
+                }
+                ShareLink(item: app.lxlLog.joined(separator: "\n")) { Label("Share Log", systemImage: "square.and.arrow.up") }.buttonStyle(.glass)
             }
         case .failed(let msg):
             card {

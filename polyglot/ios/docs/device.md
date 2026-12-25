@@ -36,6 +36,10 @@ instructions rewritten), so it is no longer the signed file. In TXM mode (`code_
 - Faults of Linux threads go to lxl's own Mach exception port per thread (`linux-layer/src/mach.c`). A fault
   that reached the debugger stalled the app for ~134 s and the debugger detached.
 - Guest `brk` instructions become `udf`, because `universal.js` loops forever on a brk it does not know.
+- **Since 2026-12-25 lxl asks for all of it right at launch and then lets the debugger go**
+  ([code-plan.md](code-plan.md)): requests minutes after launch got no answer on the iPad (SIGTRAP after the
+  whole app stood still). A program that needs code memory that was not prepared fails; the app asks for a
+  relaunch through StikDebug, which prepares it.
 - Programs that generate code (Java's server VM) get JIT regions the same way: their write+exec memory is
   prepared by the debugger and written through an alias (`src/jit.c`, [jvm.md](jvm.md)). A JVM's code cache
   (about 7 MB for a small program) is kept when it ends and given to the next JVM, so repeated runs need no new

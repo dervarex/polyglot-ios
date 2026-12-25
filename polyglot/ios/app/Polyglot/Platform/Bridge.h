@@ -10,6 +10,15 @@ struct lxl_tty;
 int pg_jit_prepare(int allow_debugger_probe, char *msg, size_t msgsz);
 int pg_debugger_attached(void);
 
+/* TXM (mode 1): the code memory programs will need, from what earlier launches used (the plan file), asked for
+ * now in one go; then the debugger is let go (pg_detach). After that no program asks it for anything, so StikDebug
+ * stopping can no longer stop Polyglot. A program needing code memory that was not prepared fails, is noted in the
+ * plan and pg_missing() counts it: the next launch through StikDebug prepares it. Other modes: nothing to do. */
+int pg_plan_prepare(const char *plan, char *msg, size_t msgsz);
+void pg_detach(void);
+long pg_missing(void);
+void pg_plan_save(void);
+
 int pg_session_open(const char *root);
 int pg_mount(const char *guest, const char *host);
 /* argv and env: strings one after another, each ending in \0 (counts given). fds: -1 for /dev/null. */

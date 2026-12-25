@@ -42,7 +42,15 @@ counterpart (`polyglot/core/src/main/kotlin/...`) is the reference: `Problems.kt
    device a debugger must be attached (`CS_DEBUGGED`). A 16 KB debugger region is then tried (TXM, mode 1),
    falling back to mprotect (mode 2, older iOS). If that probe ended the app last time, a UserDefaults flag
    (`jitProbeRunning`) says so, and the user sees why instead of a crash loop.
-3. No Debian yet → *Download and Set Up*. Otherwise the session opens and the app is ready.
+3. `LinuxSystem.prepareCodeMemory` (TXM only): the session opens if Debian is there, `pg_plan_prepare` makes
+   all the code memory `lxl-plan.txt` says programs need (plus spare spans for new files), then `pg_detach`
+   lets StikDebug go. Nothing after this asks the debugger anything ([code-plan.md](code-plan.md)).
+4. No Debian yet → *Download and Set Up*. Otherwise (also when only unpacked: a relaunch stopped the setup)
+   setting up goes on and the app is ready. Installs a relaunch stopped (`pendingInstalls`) start again.
+
+**Relaunch**: when a program found no prepared code memory (`pg_missing() > 0`, checked on each lxl log line),
+the plan is written and a banner asks for a relaunch through StikDebug. The plan is also written when the app
+goes to the background.
 
 **Debian download** (`LinuxSystem.install`):
 `docker.io/library/debian:trixie-slim`, arm64 manifest, layers checked by sha256 (`Registry.swift`). They are

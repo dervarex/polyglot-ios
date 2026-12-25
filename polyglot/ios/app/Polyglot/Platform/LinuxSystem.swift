@@ -48,6 +48,30 @@ final class LinuxSystem: LinuxRunner {
 
     var debuggerAttached: Bool { pg_debugger_attached() != 0 }
 
+    /// Library/Application Support/Linux/lxl-plan.txt: the code memory earlier launches used (lxl keeps it up to date)
+    var planURL: URL { root.deletingLastPathComponent().appendingPathComponent("lxl-plan.txt") }
+    private(set) var planMessage = ""
+    private(set) var detached = false
+
+    /// With the debugger's code memory (TXM): asks for everything the plan says programs will need, in one go
+    /// right at launch while StikDebug is surely there, and then lets the debugger go. From then on nothing
+    /// depends on StikDebug (it may be suspended or end); a program that needs code memory that was not
+    /// prepared fails and is noted (`missingCode`), and the next launch through StikDebug prepares it.
+    /// The Linux root, if there is one, is opened first: the plan names its files.
+    func prepareCodeMemory() {
+        guard jitMode == 1, !detached else { return }
+        if extracted { try? copyGuestFiles(); try? openSession() }
+        var msg = [CChar](repeating: 0, count: 256)
+        _ = pg_plan_prepare(planURL.path, &msg, msg.count)
+        planMessage = String(cString: msg)
+        pg_detach()
+        detached = true
+    }
+
+    /// Programs that found no code memory since this launch (0 when the debugger is still attached).
+    var missingCode: Int { detached ? Int(pg_missing()) : 0 }
+    func savePlan() { if detached { pg_plan_save() } }
+
     // ---- the root
 
     /// Downloads Debian (Docker Hub's trixie-slim for arm64), unpacks it and prepares it for Polyglot.
@@ -101,6 +125,8 @@ final class LinuxSystem: LinuxRunner {
         let ios = opt.appendingPathComponent("ios"), bin = ios.appendingPathComponent("bin")
         try fm.createDirectory(at: bin, withIntermediateDirectories: true)
         func put(_ src: URL, _ dst: URL, exec: Bool = false) throws {
+            // (unchanged files are left alone: a program's file staying the same lets lxl's plan find it again)
+            if let a = try? Data(contentsOf: src), let b = try? Data(contentsOf: dst), a == b { return }
             try? fm.removeItem(at: dst)
             try fm.copyItem(at: src, to: dst)
             if exec { try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dst.path) }

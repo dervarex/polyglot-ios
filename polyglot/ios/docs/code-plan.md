@@ -1,0 +1,90 @@
+# The code plan: prepare at launch, then let StikDebug go
+
+Since 2026-12-25. Code: `linux-layer/src/code.c` (section "the code plan"), `linux-layer/src/jit.c` ("the code
+plan's JIT part"), the app's `LinuxSystem.prepareCodeMemory()`.
+
+## Why
+
+On iOS 26+ (TXM) code memory comes only from the attached debugger: StikDebug's `universal.js` prepares a region
+when lxl asks with `brk #0xf00d` (x16 = 1). Until 2026-12-25 lxl asked whenever a program loaded a library it had
+no region for. While StikDebug is attached, every host signal also goes through it.
+
+On the iPad (iPad15,7, iOS 27.2.1, LiveContainer) Debian's setup and the Java and Rust installs crashed with
+SIGTRAP at such a `brk`, with x16 = 1, after the whole app stood still for about 2 minutes. The likely cause (not
+confirmed): StikDebug stops answering some time after it attached (it is suspended in the background, or stops
+its script session). Every later `brk` then waits for an answer that never comes. A program that needs new code
+memory a minute after launch cannot get it then.
+
+StikJIT's own INTEGRATION.md says to prepare every region early and then detach: "A region introduced later
+cannot be prepared by a script that has already detached."
+
+## How
+
+1. **Recording.** Every span lxl makes for a program file (its image area, stub pools, which parts are code) is
+   written to the plan, `Library/Application Support/Linux/lxl-plan.txt`. So is every JVM code cache reservation
+   and where code was committed in it, and the small write+exec pages. The file is written when a program ends
+   (at most every 2 s), at once when something was missing, and when Polyglot goes to the background.
+2. **At launch**, right after the probe, while StikDebug is surely there (`lxl_plan_prepare`):
+   - every span of the plan whose file is still the same (device, inode, size and mtime) is made again. Spans
+     are put back to back in one block, so neighbouring regions merge and the debugger gets fewer, bigger
+     requests;
+   - spans of files that are gone or changed (a rebuilt program) are made too, as spans of no file;
+   - plus spans for new files ("seeds"): 1 of 32 MB code, 4 of 8 MB, 16 of 2 MB;
+   - files noted as wanted (see 4) get spans predicted from their program headers;
+   - the JIT reservations, each region grown a bit (code caches: by as much again, at least 4 MB), and spare
+     small write+exec pages.
+   Budget: `LXL_PLAN_MAX_MB` (default 1536). Entries unused for 10 launches are dropped.
+3. **Then lxl lets the debugger go** (`lxl_detach`: `brk #0xf00d` with x16 = 0, which `universal.js` answers by
+   detaching). From then on lxl never asks the debugger for anything (`region()` fails with ENOMEM, no `brk`).
+   Code memory that is already prepared keeps working (CS_DEBUGGED stays set).
+4. **After that**, a program file gets its own span back if the plan had one. If not, it is fitted into a free
+   span: first those of no file, then those of a file that has another free one, last any other (the file it was
+   kept for may then find none). Its code segments must fall on code memory, its data off it. If nothing fits,
+   the load fails with ENOMEM, the file and everything it needs (PT_INTERP, DT_NEEDED, found as ld.so would) are
+   written to the plan as wanted, and `lxl_missing()` counts it.
+5. **The app** shows "Relaunch Polyglot through StikDebug" when `lxl_missing() > 0`. An install that hit this
+   is kept in `pendingInstalls` and runs again after the relaunch (apt then has little to do).
+
+## JVM code caches
+
+The JVM reserves its code cache with one no-access mmap (0xf001000 bytes for Debian's 25) and commits its code
+heaps at fixed offsets in it, one after another, aborting at the first commit that fails. A reservation lxl has
+never seen gets, after its first missing commit, plain read+write memory for that and every further commit
+("learning"): the JVM gets past all its commits, and lxl records them all, before it crashes the first time it
+runs code there. So one relaunch is enough. A code heap that cannot grow later (reservation already prepared)
+gets a real ENOMEM: HotSpot then stops compiling ("CodeCache is full") and goes on interpreted. That commit is
+recorded too.
+
+In this case the JDK's install script sees `java -version` fail and switches to Zero. The app keeps the install
+pending, though (something was missing during it). The rerun after the relaunch switches back to the server VM.
+
+## What cannot work after the detach
+
+- `mprotect` of ordinary memory to write+exec. HotSpot's PaX check only wants the call to succeed: lxl leaves
+  the memory read+write and returns 0 (logged once). Code run there faults. lxl's own `test/jit.c` does this in
+  one step, which fails after a detach.
+- A program whose code needs more memory than any free span (e.g. rustc's `librustc_driver`, ~120 MB of code)
+  the first time it runs. The relaunch prepares it.
+
+## Testing without an iPad
+
+`LXL_FAKE_TXM=1` imitates TXM. With `LXL_PLAN=<file>` the CLI prepares the plan before the program and saves it
+after. `LXL_DETACH=1` then lets the (fake) debugger go. `LXL_STATS=1` shows how many loads were fitted and how
+many found nothing. Example: a record run with the debugger, then runs prepared and detached:
+
+```
+LXL_FAKE_TXM=1 LXL_PLAN=/tmp/p lxl --root R -- /bin/sh -c 'ls | wc -l'               # record
+LXL_FAKE_TXM=1 LXL_PLAN=/tmp/p LXL_DETACH=1 LXL_STATS=1 lxl --root R -- /bin/sh -c 'ls | wc -l'
+```
+
+Measured under qemu (2026-12-25):
+- First launch with an empty plan, detached at once (seeds only): `sort | tr` pipelines and `ls` all ran, from
+  seeds.
+- A rebuilt program (stale key) went into a free span.
+- A program never seen: its first run failed cleanly, noted as wanted with its libraries; the next launch ran it.
+- `javac` and `java` with the JIT ran after the record run.
+- From a fresh plan, Java's first run learned the JVM's three code heap commits at once.
+- lxl's tests (`threads`, `spawn`, `fork*`, `fault`, `alarm`, `execsig`, `crash`) passed prepared and detached.
+
+Under qemu a program that runs code in plain memory (the learning JVM) crashes qemu itself, not only the
+program. The plan is already written by then (it is saved at the miss).

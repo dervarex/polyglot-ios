@@ -20,6 +20,8 @@ ENV = ["HOME=/root", "USER=root", "LOGNAME=root", "SHELL=/bin/bash", "LANG=C.UTF
        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "NODE_OPTIONS=--jitless"]
 failed = []
 LOGS = None   # folder for every step's whole output (--logs)
+PLAN = None        # --plan: the code plan file
+RELAUNCHES = []    # --plan: steps that ran again after a "relaunch"
 # step time limits are for the Mac (native arm64); under qemu everything is ~10x slower: E2E_TIME_FACTOR=10
 TIME_FACTOR = float(os.environ.get("E2E_TIME_FACTOR", "1"))
 
@@ -122,6 +124,13 @@ class Lxl:
         return a + ["--", "/bin/bash"] + (["-l"] if login else []) + ["-c", script]
 
     def run(self, name, script, cwd="/root", env=(), timeout=1200, show=40, login=True, trace=False):
+        code, out, dt = self.run1(name, script, cwd, env, timeout, show, login, trace)
+        if PLAN and code != 0 and "not prepared at launch" in out:   # as the app: relaunch, then the same again
+            RELAUNCHES.append(name)
+            code, out, dt = self.run1(name + " (after a relaunch)", script, cwd, env, timeout, show, login, trace)
+        return code, out, dt
+
+    def run1(self, name, script, cwd, env, timeout, show, login, trace):
         timeout = int(timeout * TIME_FACTOR)
         t0 = time.time()
         try:
@@ -233,7 +242,16 @@ def main():
     ap.add_argument("--extra-ca", default="")
     # a language whose check already passes in the root is not installed again (local runs on a kept root)
     ap.add_argument("--reuse", action="store_true")
+    # as the app since 2026-12-25 (docs/code-plan.md): every lxl run is a launch that prepares the code plan and
+    # lets the (fake) debugger go; a step that found code memory missing runs once more (a relaunch)
+    ap.add_argument("--plan", action="store_true")
     a = ap.parse_args()
+    global PLAN
+    if a.plan:
+        PLAN = os.path.join(a.work, "lxl-plan.txt")
+        if os.path.exists(PLAN):
+            os.remove(PLAN)
+        os.environ.update(LXL_PLAN=PLAN, LXL_DETACH="1", LXL_FAKE_TXM="1")
     global LOGS
     if a.logs:
         LOGS = a.logs
@@ -346,9 +364,16 @@ def main():
             c, _, _ = lx.run(f"lsp check {lid}", spec["lsp"]["check"])
             t1 = time.time()
             ans = lsp_check(lx, spec, pdir) if c == 0 else None
+            if PLAN and c == 0 and ans is None:   # (its first start may have found code memory missing: relaunch)
+                RELAUNCHES.append(f"lsp {lid}")
+                ans = lsp_check(lx, spec, pdir)
             caps = sorted((ans or {}).get("result", {}).get("capabilities", {}).keys())
             result(f"{lid} language server answers", ans is not None and "result" in ans,
                    f"{time.time() - t1:.1f}s, " + (",".join(c for c in caps if c in ("completionProvider", "hoverProvider", "definitionProvider")) or str(ans)[:200]))
+    if PLAN:
+        print(f"\nrelaunches (steps run again after code memory was missing): {len(RELAUNCHES)}: {', '.join(RELAUNCHES)}")
+        if LOGS and os.path.exists(PLAN):
+            shutil.copy(PLAN, os.path.join(LOGS, "lxl-plan.txt"))
     print(f"\n{len(failed)} failed: {', '.join(failed)}" if failed else "\nall passed")
     return 1 if failed else 0
 

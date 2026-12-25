@@ -2276,6 +2276,15 @@ static long dispatch(struct regs *r, long nr, uint64_t a0, uint64_t a1, uint64_t
             }
             return 0;
         }
+        if (((int)a2 & PROT_EXEC) && ((int)a2 & PROT_WRITE) && code_txm() && code_detached()) {
+            /* (no new code memory after the launch: HotSpot's PaX check only wants the call to succeed; code run
+             * there would fault) */
+            static int told;
+            if (!told++) lxl_log("memory made write+exec at %#llx stays only writable (no new code memory after launch)", (unsigned long long)a0);
+            if (code_protect((void *)a0, l, PROT_READ | PROT_WRITE) != 0) return lerr(errno);
+            mem_set_save(a0, a0 + l, 1);
+            return 0;
+        }
         if (((int)a2 & PROT_EXEC) && ((int)a2 & PROT_WRITE)) {
             /* memory made write+exec (HotSpot's start checks it can, as PaX would not let it): a JIT region in its
              * place with what it held */

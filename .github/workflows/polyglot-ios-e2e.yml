@@ -12,6 +12,9 @@ on:
       txm:
         description: '1: code memory as on the iPad (LXL_FAKE_TXM=1: RX + writable alias; JIT store places get stubs)'
         default: ''
+      plan:
+        description: '1 (with txm): every lxl run prepares the code plan and lets the debugger go, as the app does; a step that found code memory missing runs again once (a relaunch)'
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -28,7 +31,7 @@ jobs:
         run: |
           # (lxl only asks whether LXL_FAKE_TXM is set: an empty value would turn it on too)
           if [ -n "${{ github.event.inputs.txm }}" ]; then export LXL_FAKE_TXM=1; fi
-          polyglot/ios/e2e/ci.sh ${{ github.event.inputs.only && format('--only {0}', github.event.inputs.only) || '' }}
+          polyglot/ios/e2e/ci.sh ${{ github.event.inputs.only && format('--only {0}', github.event.inputs.only) || '' }} ${{ github.event.inputs.plan && '--plan' || '' }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -22,7 +22,9 @@
 #include "lxl.h"
 #include "elf64.h"
 #include <capstone/capstone.h>
+#include "linux_abi.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <time.h>
@@ -139,12 +141,13 @@ static int first_warning(const char *name) {
 }
 
 struct arena { uint8_t *rx, *rw; size_t size; };
-static struct arena arenas[512];
+static struct arena arenas[2048];
 static int narenas;
 static int txm, fake_txm;
 static double txm_seconds;   /* time spent waiting for the debugger */
 
-void code_set_txm(int on) { txm = on; fake_txm = on && getenv("LXL_FAKE_TXM") != NULL; }
+static int fit_always;
+void code_set_txm(int on) { txm = on; fake_txm = on && getenv("LXL_FAKE_TXM") != NULL; fit_always = getenv("LXL_FIT") != NULL; }
 int code_txm(void) { return txm; }
 double code_txm_seconds(void) { return txm_seconds; }
 
@@ -208,7 +211,9 @@ uint8_t *code_txm_region(uint8_t *at, size_t size, uint8_t **alias) { return reg
  * LXL_FAKE_TXM makes them (so JIT memory behaves the same on Linux, macOS and the iPad) */
 uint8_t *code_dual_map(uint8_t *at, size_t size, uint8_t **alias) { return region(at, size, alias, txm ? fake_txm : 1); }
 
+static int detached;   /* the debugger was let go (code_detach): no new code memory in this launch */
 static uint8_t *region(uint8_t *at, size_t size, uint8_t **alias, int fake) {
+    if (txm && detached) { errno = ENOMEM; return NULL; }   /* (code_detach: only what was prepared) */
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     uint8_t *rx = NULL, *rw = NULL;
@@ -268,7 +273,7 @@ static uint8_t *region(uint8_t *at, size_t size, uint8_t **alias, int fake) {
 }
 
 static uint8_t *arena_new(uint8_t *at, size_t size) {
-    if (narenas == 512) { lxl_log("more than 512 code regions"); return NULL; }
+    if (narenas == 2048) { lxl_log("more than 2048 code regions"); return NULL; }
     uint8_t *rw, *rx = code_txm_region(at, size, &rw);
     if (!rx) return NULL;
     arenas[narenas++] = (struct arena){ rx, rw, size };
@@ -332,14 +337,44 @@ void code_pool(uint8_t *lo, size_t size, int down) {
     if (npools < 1024) pools[npools++] = (struct pool){ lo, size, 0, txm ? 1 : 0, down, sys_mm_id() };   /* arenas: always writable (alias) */
 }
 
-/* ---- spans kept across programs (TXM) ----
- * iOS never gives the address range of a debugger region back (munmap succeeds, the range stays taken and nothing
- * can be mapped over it), so each library's span is kept after its program ended, data parts emptied, and given
- * to the next load of the same file: same addresses, same code regions, nothing new to prepare. */
-struct span { uint64_t key[3]; uint8_t *lo; size_t total, len, pool; int in_use, owner; };
-static struct span spans[256];
+/* ---- spans (TXM) ----
+ * A span is the address range of one loaded program file: [stub pool | image area | stub pool]. The pools and the
+ * image's code segments are code memory (debugger regions), the rest ordinary memory. iOS never gives the range of a
+ * debugger region back (munmap succeeds, the range stays taken and nothing can be mapped over it), so a span is kept
+ * after its program ended, data parts emptied, and given to the next load: the same file gets its own span back (same
+ * addresses, nothing new to prepare), another file one that it fits in (fit: its code segments on code memory, its
+ * data on ordinary memory).
+ *
+ * The code plan: StikDebug answers requests only for a while after it attached (later a brk can stall the whole app
+ * for minutes and end it with SIGTRAP; docs/jit.md), so the app prepares at launch every span and JIT reservation
+ * that earlier launches used (the plan file, written as programs end) and then lets the debugger go (code_detach).
+ * After that no request reaches the debugger: a file loads into its planned span or one it fits in, or fails
+ * (ENOMEM) and is written into the plan, with the libraries it needs, for the next launch. */
+struct span {
+    uint64_t key[3];
+    uint8_t *lo;
+    size_t total, len, pool_lo, pool_hi, img, align;   /* img: image start - lo; len: what the loader reserved */
+    size_t used_lo, used_hi;                            /* most stub pool bytes one load used (the plan sizes by it) */
+    int in_use, owner, used, last, nx;                  /* used: in this launch; last: the launch it was last used in */
+    uint64_t xoff[4], xlen[4];                          /* code asked for after the detach (image area offsets) */
+    int nxs;                                            /* the file's code segments (image offsets), if known: the */
+    uint64_t xs[8][2];                                  /* plan then keeps a span of exactly its size */
+    char path[256];                                     /* guest path of the last file in it */
+};
+#define NSPAN 512
+static struct span spans[NSPAN];
 static int nspans;
 #define CODE_HIGH 0x1000000000ull   /* the iPad's code at 0x70_0000_0000 faulted on its first instruction */
+#define SPAN_ALIGN 65536ull         /* image starts and pool sizes: what Debian's arm64 files are aligned to */
+static int save_soon;                /* something was found missing: the next save is not put off */
+static long n_missing, n_fitted;    /* loads after that with no prepared code memory; loads into another file's span */
+static int plan_dirty;   /* (fit_always, LXL_FIT=1: fit before making a new span also while the debugger is there) */
+static long launch_no = 1;
+static char plan_file[1024];
+static double last_save;
+#define PLAN_KEEP 10                /* launches a span stays in the plan without being used */
+static char (*wanted)[256];         /* files that found no code memory (with what they need): next launch */
+static int nwanted;
 
 static int file_key(int fd, uint64_t k[3]) {
     struct stat st;
@@ -348,6 +383,29 @@ static int file_key(int fd, uint64_t k[3]) {
     k[1] = (uint64_t)st.st_ino;
     k[2] = (uint64_t)st.st_size ^ ((uint64_t)st.st_mtime << 24);
     return 1;
+}
+static int path_key(const char *gpath, uint64_t k[3]) {
+    char host[4096];
+    if (path_host(L_AT_FDCWD, gpath, host, sizeof host, 1) != 0) return 0;
+    int fd = open(host, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    int r = file_key(fd, k);
+    close(fd);
+    return r;
+}
+
+static void fd_guest(int fd, char *out, size_t n) {
+    char host[4096];
+    out[0] = 0;
+    if (fd < 0) return;
+#ifdef __APPLE__
+    if (fcntl(fd, F_GETPATH, host) == 0) path_guest_of_host(host, out, n);
+#else
+    char link[64];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t k = readlink(link, host, sizeof host - 1);
+    if (k > 0) { host[k] = 0; path_guest_of_host(host, out, n); }
+#endif
 }
 
 int code_in_span(const void *p, size_t len) {
@@ -392,8 +450,269 @@ static void span_wipe(struct span *s) {
     mem_untrack((uint64_t)(uintptr_t)s->lo, (uint64_t)(uintptr_t)(s->lo + s->total));
 }
 
+static uint8_t *pool_hi_of(const struct span *s) { return s->lo + s->total - s->pool_hi; }
+
+static void span_take(struct span *s, size_t img) {
+    s->in_use = 1;
+    s->owner = sys_mm_id();
+    s->used = 1;
+    s->img = img;
+    s->last = (int)launch_no;
+    code_pool(s->lo, s->pool_lo, 1);
+    code_pool(pool_hi_of(s), s->pool_hi, 0);
+    plan_dirty = 1;
+}
+
+/* total bytes at a place the system picks, such that lo + img is a multiple of align (no-access) */
+static uint8_t *place(size_t total, size_t img, size_t align) {
+    uint8_t *m = mmap(NULL, total + align, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (m == MAP_FAILED) return NULL;
+    uint8_t *lo = (uint8_t *)(uintptr_t)(round_up((uint64_t)(uintptr_t)m + img, align) - img);
+    if (lo > m) munmap(m, (size_t)(lo - m));
+    if (m + total + align > lo + total) munmap(lo + total, (size_t)(m + total + align - (lo + total)));
+#ifdef __APPLE__
+    if ((uint64_t)(uintptr_t)lo + total > CODE_HIGH && !getenv("LXL_ALLOW_HIGH")) {
+        munmap(lo, total);
+        lxl_log("no room for %zu MB of code below 64 GB (the system offered %p; code up there faulted on the iPad)",
+                total >> 20, lo);
+        errno = ENOMEM;
+        return NULL;
+    }
+#endif
+    return lo;
+}
+
+static size_t pool_for(size_t len) {   /* rustc 1.85: 2.3 MB of stubs for 209 MB of code memory with len/8 pools;
+                                        * len/32 leaves ~4x that */
+    size_t p = len / 32 < (512u << 10) ? (512u << 10) : len / 32 > (16u << 20) ? (16u << 20) : len / 32;
+    return round_up(p, SPAN_ALIGN);
+}
+
+/* ---- a file's layout from its program headers: segments relative to its image start, in whole pages ---- */
+struct layout { int n; struct { uint64_t lo, hi; int x; } seg[16]; uint64_t extent, align, code; };
+static int layout_of(int fd, struct layout *L) {   /* 0, or -1: not an ELF file lxl can load */
+    Elf64_Ehdr eh;
+    Elf64_Phdr ph[64];
+    if (fd < 0 || pread(fd, &eh, sizeof eh, 0) != sizeof eh || memcmp(eh.e_ident, ELFMAG, SELFMAG) ||
+        eh.e_phentsize != sizeof(Elf64_Phdr) || !eh.e_phnum || eh.e_phnum > 64) return -1;
+    size_t sz = (size_t)eh.e_phnum * sizeof ph[0];
+    if (pread(fd, ph, sz, (off_t)eh.e_phoff) != (ssize_t)sz) return -1;
+    uint64_t lo = ~0ull;
+    for (int i = 0; i < eh.e_phnum; i++)
+        if (ph[i].p_type == PT_LOAD && round_down(ph[i].p_vaddr, lxl_page) < lo) lo = round_down(ph[i].p_vaddr, lxl_page);
+    memset(L, 0, sizeof *L);
+    L->align = SPAN_ALIGN;
+    for (int i = 0; i < eh.e_phnum; i++) {
+        if (ph[i].p_type != PT_LOAD) continue;
+        if (L->n == 16) return -1;
+        uint64_t a = round_down(ph[i].p_vaddr, lxl_page) - lo, b = round_up(ph[i].p_vaddr + ph[i].p_memsz, lxl_page) - lo;
+        if (L->n && a < L->seg[L->n - 1].hi) return -1;   /* (two segments in one page: lxl refuses the file) */
+        L->seg[L->n].lo = a;
+        L->seg[L->n].hi = b;
+        L->seg[L->n].x = (ph[i].p_flags & PF_X) != 0;
+        if (L->seg[L->n].x) L->code += b - a;
+        L->n++;
+        if (b > L->extent) L->extent = b;
+        if (ph[i].p_align > L->align && ph[i].p_align <= (2u << 20)) L->align = ph[i].p_align;
+    }
+    return L->n ? 0 : -1;
+}
+
+/* can the image of L start at p in span s (the loader reserving len bytes there): its code segments on code memory
+ * (not the stub pools), everything else off it */
+static int fits_at(const struct span *s, const struct layout *L, uint8_t *p, size_t len) {
+    uint8_t *a0 = s->lo + s->pool_lo, *a1 = pool_hi_of(s);
+    if (p < a0 || p + L->extent > a1 || p + len > s->lo + s->total) return 0;
+    for (int i = 0; i < L->n; i++) {
+        uint8_t *x = p + L->seg[i].lo;
+        size_t n = (size_t)(L->seg[i].hi - L->seg[i].lo);
+        if (L->seg[i].x ? !arena_of(x, n) : code_overlaps_arena(x, n)) return 0;
+    }
+    return 1;
+}
+
+/* a place for L in free span s: its first code segment ends near the end of a code region there (the data that
+ * follows it then lies past that region) */
+static uint8_t *place_in(const struct span *s, const struct layout *L, size_t len) {
+    int x0 = 0;
+    while (x0 < L->n && !L->seg[x0].x) x0++;
+    if (x0 == L->n) return NULL;
+    uint64_t a0 = (uint64_t)(uintptr_t)(s->lo + s->pool_lo), a1 = (uint64_t)(uintptr_t)pool_hi_of(s);
+    for (int i = 0; i < narenas; i++) {
+        uint64_t lo = (uint64_t)(uintptr_t)arenas[i].rx, hi = lo + arenas[i].size;
+        if (lo < a0) lo = a0;
+        if (hi > a1) hi = a1;
+        if (hi <= lo || hi - lo < L->seg[x0].hi - L->seg[x0].lo) continue;
+        uint64_t top = round_down(hi - L->seg[x0].hi, L->align);
+        for (int k = 0; k < 8 && top + L->seg[x0].lo >= lo && top >= a0; k++, top -= L->align)
+            if (fits_at(s, L, (uint8_t *)(uintptr_t)top, len)) return (uint8_t *)(uintptr_t)top;
+    }
+    return NULL;
+}
+
+/* the smallest free span L fits in: first spans of no file (from the plan), then any free one */
+static int spare_copy(const struct span *s) {   /* another free span is kept for s's file */
+    for (int i = 0; i < nspans; i++)
+        if (&spans[i] != s && !spans[i].in_use && !memcmp(spans[i].key, s->key, sizeof s->key)) return 1;
+    return 0;
+}
+
+/* a free span L fits in: first those of no file (spans for new files, files gone), then those of files that have
+ * another one free, last any (the file it was kept for may then find none: noted as missing, prepared next time) */
+static uint8_t *fit(const struct layout *L, size_t len, struct span **out) {
+    struct span *best = NULL;
+    uint8_t *bp = NULL;
+    for (int pass = 0; pass < 3 && !best; pass++)
+        for (int i = 0; i < nspans; i++) {
+            struct span *s = &spans[i];
+            if (s->in_use || (pass == 0) != (s->key[0] == ~0ull) || (best && s->total >= best->total)) continue;
+            if (pass == 1 && !spare_copy(s)) continue;
+            if ((s->pool_lo + s->pool_hi) * 40 < L->code) continue;   /* (stubs: about 1-2% of the code) */
+            uint8_t *p = place_in(s, L, len);
+            if (p) { best = s; bp = p; }
+        }
+    *out = best;
+    return bp;
+}
+
+static void span_layout(struct span *s, const struct layout *L) {
+    s->nxs = 0;
+    for (int i = 0; i < L->n && s->nxs < 8; i++)
+        if (L->seg[i].x) { s->xs[s->nxs][0] = L->seg[i].lo; s->xs[s->nxs][1] = L->seg[i].hi - L->seg[i].lo; s->nxs++; }
+}
+
+/* ---- what a file needs: DT_NEEDED, found as ld.so would (RUNPATH, then Debian's directories) ---- */
+#define PT_DYNAMIC_ 2
+enum { DT_NEEDED_ = 1, DT_STRTAB_ = 5, DT_STRSZ_ = 10, DT_RPATH_ = 15, DT_RUNPATH_ = 29 };
+static int file_exists(const char *gpath) {
+    char host[4096];
+    struct stat st;
+    return path_host(L_AT_FDCWD, gpath, host, sizeof host, 1) == 0 && stat(host, &st) == 0 && S_ISREG(st.st_mode);
+}
+static int resolve_lib(const char *name, const char *runpath, const char *origin, char *out, size_t n) {
+    if (strchr(name, '/')) { snprintf(out, n, "%s", name); return file_exists(out); }
+    static const char *dflt = "/lib/aarch64-linux-gnu:/usr/lib/aarch64-linux-gnu:/lib:/usr/lib:"
+                              "/usr/local/lib/aarch64-linux-gnu:/usr/local/lib";
+    const char *lists[2] = { runpath, dflt };
+    for (int l = 0; l < 2; l++)
+        for (const char *p = lists[l]; p && *p; ) {
+            const char *e = strchr(p, ':');
+            size_t k = e ? (size_t)(e - p) : strlen(p);
+            char dir[1024];
+            if (k && k < sizeof dir) {
+                memcpy(dir, p, k);
+                dir[k] = 0;
+                char *o = strstr(dir, "$ORIGIN"), *o2 = strstr(dir, "${ORIGIN}");
+                char d2[1200];
+                int w;
+                if (o2) { *o2 = 0; w = snprintf(d2, sizeof d2, "%s%s%s", dir, origin, o2 + 9); }
+                else if (o) { *o = 0; w = snprintf(d2, sizeof d2, "%s%s%s", dir, origin, o + 7); }
+                else w = snprintf(d2, sizeof d2, "%s", dir);
+                if (w > 0 && (size_t)w < sizeof d2 && (size_t)snprintf(out, n, "%s/%s", d2, name) < n && file_exists(out)) return 1;
+            }
+            p = e ? e + 1 : NULL;
+        }
+    return 0;
+}
+/* the interpreter and the libraries gpath names, as guest paths; returns how many (up to max) */
+static int needs_of(const char *gpath, char (*out)[256], int max) {
+    char host[4096];
+    if (path_host(L_AT_FDCWD, gpath, host, sizeof host, 1) != 0) return 0;
+    int fd = open(host, O_RDONLY | O_CLOEXEC), n = 0;
+    if (fd < 0) return 0;
+    Elf64_Ehdr eh;
+    Elf64_Phdr ph[64];
+    uint64_t *dyn = NULL;
+    char *str = NULL;
+    if (pread(fd, &eh, sizeof eh, 0) != sizeof eh || memcmp(eh.e_ident, ELFMAG, SELFMAG) ||
+        eh.e_phentsize != sizeof(Elf64_Phdr) || !eh.e_phnum || eh.e_phnum > 64 ||
+        pread(fd, ph, (size_t)eh.e_phnum * sizeof ph[0], (off_t)eh.e_phoff) != (ssize_t)((size_t)eh.e_phnum * sizeof ph[0])) goto out;
+    int di = -1;
+    for (int i = 0; i < eh.e_phnum; i++) {
+        if (ph[i].p_type == PT_INTERP && ph[i].p_filesz < 255 && n < max &&
+            pread(fd, out[n], ph[i].p_filesz, (off_t)ph[i].p_offset) == (ssize_t)ph[i].p_filesz) {
+            out[n][ph[i].p_filesz] = 0;
+            n++;
+        }
+        if (ph[i].p_type == PT_DYNAMIC_) di = i;
+    }
+    if (di < 0 || ph[di].p_filesz > (1u << 20)) goto out;
+    size_t nd = ph[di].p_filesz / 16;
+    dyn = malloc(nd * 16 + 16);
+    if (!dyn || pread(fd, dyn, nd * 16, (off_t)ph[di].p_offset) != (ssize_t)(nd * 16)) goto out;
+    uint64_t strtab = 0, strsz = 0;
+    for (size_t i = 0; i < nd && dyn[2 * i]; i++) {
+        if (dyn[2 * i] == DT_STRTAB_) strtab = dyn[2 * i + 1];
+        if (dyn[2 * i] == DT_STRSZ_) strsz = dyn[2 * i + 1];
+    }
+    uint64_t soff = ~0ull;
+    for (int i = 0; i < eh.e_phnum; i++)
+        if (ph[i].p_type == PT_LOAD && strtab >= ph[i].p_vaddr && strtab < ph[i].p_vaddr + ph[i].p_filesz)
+            soff = strtab - ph[i].p_vaddr + ph[i].p_offset;
+    if (soff == ~0ull || !strsz || strsz > (4u << 20) || !(str = malloc(strsz + 1)) ||
+        pread(fd, str, strsz, (off_t)soff) != (ssize_t)strsz) goto out;
+    str[strsz] = 0;
+    const char *runpath = NULL;
+    for (size_t i = 0; i < nd && dyn[2 * i]; i++)
+        if ((dyn[2 * i] == DT_RUNPATH_ || (dyn[2 * i] == DT_RPATH_ && !runpath)) && dyn[2 * i + 1] < strsz) runpath = str + dyn[2 * i + 1];
+    char origin[256];
+    snprintf(origin, sizeof origin, "%s", gpath);
+    char *slash = strrchr(origin, '/');
+    if (slash) *slash = 0;
+    for (size_t i = 0; i < nd && dyn[2 * i] && n < max; i++)
+        if (dyn[2 * i] == DT_NEEDED_ && dyn[2 * i + 1] < strsz && resolve_lib(str + dyn[2 * i + 1], runpath, origin, out[n], 256)) n++;
+out:
+    free(dyn);
+    free(str);
+    close(fd);
+    return n;
+}
+
+static int free_span_of(const char *gpath) {   /* a free span keyed to gpath's file as it is now */
+    uint64_t k[3];
+    if (!path_key(gpath, k)) return 0;
+    for (int i = 0; i < nspans; i++) if (!spans[i].in_use && !memcmp(spans[i].key, k, sizeof k)) return 1;
+    return 0;
+}
+static int is_wanted(const char *g) {
+    for (int i = 0; i < nwanted; i++) if (!strcmp(wanted[i], g)) return 1;
+    return 0;
+}
+/* gpath (one more span: a file can run several times at once) and what it needs that has no free span now (the
+ * other running copies have theirs), for the next launch */
+static void want(const char *gpath, int self) {   /* self = 0: only what gpath needs */
+    if (!wanted && !(wanted = calloc(256, sizeof *wanted))) return;
+    char (*q)[256] = calloc(64, sizeof *q);
+    if (!q) return;
+    int nq = 0, head = 0;
+    snprintf(q[nq++], 256, "%s", gpath);
+    while (head < nq && nwanted < 256) {
+        char g[256];
+        snprintf(g, sizeof g, "%s", q[head++]);
+        if (head > 1 && (is_wanted(g) || free_span_of(g))) continue;
+        if (head > 1 || self) snprintf(wanted[nwanted++], 256, "%s", g);
+        char need[32][256];
+        int k = needs_of(g, need, 32);
+        for (int i = 0; i < k && nq < 64; i++) memcpy(q[nq++], need[i], 256);
+    }
+    free(q);
+}
+
+static __thread char loading[256];   /* the program this thread starts (lxl_exec_image) */
+void code_loading(const char *gpath) { snprintf(loading, sizeof loading, "%s", gpath); }
+
+static void missing(int fd) {
+    char g[256];
+    fd_guest(fd, g, sizeof g);
+    n_missing++;
+    lxl_log("%s needs code memory that was not prepared at launch (relaunch through StikDebug: then it is)", g[0] ? g : "a program");
+    if (g[0]) want(g, 1);
+    if (loading[0] && strcmp(loading, g)) want(loading, 0);   /* (and its libraries: ld.so would load them next) */
+    plan_dirty = save_soon = 1;
+}
+
 /* Address space for an image of len bytes with stub pools right before and after it; returns the image start.
- * fd: the file it is loaded from (TXM: a span of the same file is reused), or -1.
+ * fd: the file it is loaded from (TXM: its own span again, or one it fits in), or -1.
  * With TXM the pools are debugger-prepared code memory right away, and smaller: every page of it costs memory
  * and preparing time (stubs need about 1-2% of the code size); the image's code segments become code memory when loaded
  * (code_map_file), its data stays ordinary memory. */
@@ -407,42 +726,55 @@ uint8_t *code_reserve(void *hint, size_t len, int fd) {
 
 static uint8_t *reserve(void *hint, size_t len, int fd) {
     if (txm) {
-        /* rustc 1.85: 2.3 MB of stubs for 209 MB of code memory with len/8 pools; len/32 leaves ~4x that */
-        size_t pool = round_up(len / 32 < (512u << 10) ? (512u << 10) : len / 32 > (16u << 20) ? (16u << 20) : len / 32, 16384);
         len = round_up(len, 16384);
-        uint64_t k[3];
+        uint64_t k[3] = { ~0ull, 0, 0 };
         int keyed = file_key(fd, k);
         for (int i = 0; keyed && i < nspans; i++) {
             struct span *s = &spans[i];
             if (s->in_use || s->len != len || memcmp(s->key, k, sizeof k)) continue;
-            s->in_use = 1;
-            s->owner = sys_mm_id();
             n_reused++;
-            code_pool(s->lo, s->pool, 1);
-            code_pool(s->lo + s->pool + len, s->pool, 0);
-            return s->lo + s->pool;
+            span_take(s, s->img);
+            return s->lo + s->img;
         }
-        size_t total = pool + len + pool;
-        uint8_t *r = mmap(NULL, total, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
-        if (r == MAP_FAILED) return NULL;
-#ifdef __APPLE__
-        if ((uint64_t)(uintptr_t)r + total > CODE_HIGH && !getenv("LXL_ALLOW_HIGH")) {
-            munmap(r, total);
-            lxl_log("no room for %zu MB of code below 64 GB (the system offered %p; code up there faulted on the iPad)",
-                    total >> 20, r);
-            errno = ENOMEM;
-            return NULL;
+        struct layout L;
+        int have = layout_of(fd, &L) == 0 && L.extent <= len;
+        if (have && (detached || fit_always)) {
+            struct span *s;
+            uint8_t *p = fit(&L, len, &s);
+            if (p) {
+                n_fitted++;
+                memcpy(s->key, k, sizeof k);
+                s->len = len;
+                s->nx = 0;
+                fd_guest(fd, s->path, sizeof s->path);
+                span_layout(s, &L);
+                span_take(s, (size_t)(p - s->lo));
+                if (lxl_trace || lxl_log_exec) lxl_log("%s: in prepared code memory at %p", s->path, p);
+                return p;
+            }
         }
-#endif
-        if (!arena_new(r, pool) || !arena_new(r + pool + len, pool)) { errno = ENOMEM; return NULL; }
-        if (nspans < 256) {
-            spans[nspans] = (struct span){ { 0, 0, 0 }, r, total, len, pool, 1, sys_mm_id() };
-            if (keyed) memcpy(spans[nspans].key, k, sizeof k);
-            else spans[nspans].key[0] = ~0ull;   /* never matches */
-            nspans++;
-        } else lxl_log("more than 256 library spans: this one's address range is lost for good");
-        code_pool(r, pool, 1);
-        code_pool(r + pool + len, pool, 0);
+        if (detached) { missing(fd); errno = ENOMEM; return NULL; }
+        size_t pool = pool_for(len), area = round_up(len, SPAN_ALIGN), total = pool + area + pool;
+        uint8_t *r = place(total, pool, have ? L.align : SPAN_ALIGN);
+        if (!r) return NULL;
+        if (!arena_new(r, pool) || !arena_new(r + total - pool, pool)) { errno = ENOMEM; return NULL; }
+        if (nspans < NSPAN) {
+            struct span *s = &spans[nspans++];
+            memset(s, 0, sizeof *s);
+            memcpy(s->key, k, sizeof k);
+            s->lo = r;
+            s->total = total;
+            s->len = len;
+            s->pool_lo = s->pool_hi = pool;
+            s->align = have ? L.align : SPAN_ALIGN;
+            fd_guest(fd, s->path, sizeof s->path);
+            if (have) span_layout(s, &L);
+            span_take(s, pool);
+        } else {
+            lxl_log("more than %d library spans: this one's address range is lost for good", NSPAN);
+            code_pool(r, pool, 1);
+            code_pool(r + total - pool, pool, 0);
+        }
         return r + pool;
     }
     size_t pool = round_up(len < (1u << 20) ? (1u << 20) : len > (64u << 20) ? (64u << 20) : len, lxl_page);
@@ -1395,7 +1727,23 @@ static uint64_t vaddr_delta(int fd, uint64_t off) {
 static int map_file(uint8_t *addr, size_t mlen, int fd, uint64_t off, size_t filelen, const char *name, int prot) {
     uint8_t *w;
     if (txm) {
-        if (!code_in_arena(addr, mlen) && !arena_new(addr, mlen)) { errno = EACCES; return -1; }
+        if (!code_in_arena(addr, mlen) && !arena_new(addr, mlen)) {
+            if (detached) {   /* (a planned span without this part: the next launch prepares it) */
+                for (int i = 0; i < nspans; i++) {
+                    struct span *s = &spans[i];
+                    uint8_t *a0 = s->lo + s->pool_lo;
+                    if (addr < a0 || addr + mlen > pool_hi_of(s) || s->nx == 4) continue;
+                    s->xoff[s->nx] = (uint64_t)(addr - a0);
+                    s->xlen[s->nx++] = mlen;
+                    plan_dirty = 1;
+                }
+                n_missing++;
+                lxl_log("%s: %zu KB of its code at %p were not prepared at launch (relaunch through StikDebug: then they are)",
+                        name, mlen >> 10, addr);
+            }
+            errno = EACCES;
+            return -1;
+        }
         w = wp(addr);
     } else {
         if (mmap(addr, mlen, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED) return -1;
@@ -1418,6 +1766,13 @@ static int map_file(uint8_t *addr, size_t mlen, int fd, uint64_t off, size_t fil
  * emptied for the next program (code regions are never given back, see spans) */
 void code_release_mm(int owner) {
     lk();
+    for (int i = 0; i < npools; i++)   /* how much of its spans' stub pools a load used (the plan sizes pools by it) */
+        for (int k = 0; k < nspans && pools[i].owner == owner; k++) {
+            struct span *s = &spans[k];
+            if (!s->in_use || s->owner != owner) continue;
+            if (pools[i].lo == s->lo && pools[i].used > s->used_lo) s->used_lo = pools[i].used;
+            if (pools[i].lo == pool_hi_of(s) && pools[i].used > s->used_hi) s->used_hi = pools[i].used;
+        }
     for (int i = 0; i < nspans; i++)
         if (spans[i].in_use && spans[i].owner == owner) { span_wipe(&spans[i]); spans[i].in_use = 0; }
     int k = 0;
@@ -1434,6 +1789,7 @@ void code_release_mm(int owner) {
     for (int i = 0; i < ncode; i++) if (code_ranges[i].owner != owner) code_ranges[k++] = code_ranges[i];
     ncode = k;
     ul();
+    code_plan_save(0);
 }
 
 /* After a session (lxl_run) ended: forget all code; give its code memory back (release = 0 if threads may still be in it) */
@@ -1452,3 +1808,311 @@ void code_reset(int release) {
     txm_seconds = 0;
     ul();
 }
+
+/* ---- the code plan (see spans): saved as programs end, prepared at the next launch ----
+ * lxl-plan 1 <launch>
+ * s <last> <ino> <key2> <area> <img> <len> <align> <pool_lo> <pool_hi> <used_lo> <used_hi> <n> <off:len>... \t<path>
+ *     (a span: its image area and stub pools; code regions as image area offsets; key2 = size ^ mtime << 24)
+ * w \t<path>     a file that found no code memory (prepared from its program headers)
+ * j/p ...        JIT reservations and small JIT regions (jit.c) */
+static double now_s(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+
+/* Not to be called with the loader lock held (jit.c takes its own lock, then the loader's: here it is the other
+ * way round, so the JIT part is written once the loader lock is let go). */
+void code_plan_save(int force) {
+    if (!plan_file[0] || !txm) return;
+    static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;   /* (one save at a time: the same tmp file) */
+    pthread_mutex_lock(&one);
+    lk();
+    if (!force && (!plan_dirty || (now_s() - last_save < 2 && !save_soon))) { ul(); pthread_mutex_unlock(&one); return; }
+    plan_dirty = 0;
+    save_soon = 0;
+    last_save = now_s();
+    char tmp[1100];
+    snprintf(tmp, sizeof tmp, "%s.tmp", plan_file);
+    FILE *f = fopen(tmp, "w");
+    if (!f) { ul(); pthread_mutex_unlock(&one); return; }
+    fprintf(f, "lxl-plan 1 %ld\n", launch_no);
+    for (int i = 0; i < nspans; i++) {
+        struct span *s = &spans[i];
+        if (!s->used && launch_no - s->last > PLAN_KEEP) continue;
+        uint64_t a0 = (uint64_t)(uintptr_t)(s->lo + s->pool_lo), a1 = (uint64_t)(uintptr_t)pool_hi_of(s);
+        uint64_t r[40][2], area = a1 - a0, img = s->img - s->pool_lo;
+        int n = 0;
+        if (s->nxs) {   /* the file's own shape (a span it was fitted into may be much bigger) */
+            for (int k = 0; k < s->nxs; k++) { r[n][0] = s->xs[k][0]; r[n][1] = s->xs[k][1]; n++; }
+            for (int k = 0; k < s->nx; k++)
+                if (s->xoff[k] >= img) { r[n][0] = s->xoff[k] - img; r[n][1] = s->xlen[k]; n++; }
+            area = round_up(s->len, SPAN_ALIGN);
+            img = 0;
+        } else {
+            for (int k = 0; k < narenas && n < 36; k++) {
+                uint64_t lo = (uint64_t)(uintptr_t)arenas[k].rx, hi = lo + arenas[k].size;
+                if (lo < a0) lo = a0;
+                if (hi > a1) hi = a1;
+                if (lo < hi) { r[n][0] = lo - a0; r[n][1] = hi - lo; n++; }
+            }
+            for (int k = 0; k < s->nx; k++) { r[n][0] = s->xoff[k]; r[n][1] = s->xlen[k]; n++; }
+        }
+        size_t plo = s->pool_lo, phi = s->pool_hi;
+        if (s->nxs && plo != phi) plo = phi = plo > phi ? plo : phi;
+        fprintf(f, "s %d %llu %llu %llu %llu %zu %zu %zu %zu %zu %zu %d", s->used ? (int)launch_no : s->last,
+                (unsigned long long)s->key[1], (unsigned long long)s->key[2], (unsigned long long)area,
+                (unsigned long long)img, s->len, s->align, plo, phi, s->used_lo, s->used_hi, n);
+        for (int k = 0; k < n; k++) fprintf(f, " %llx:%llx", (unsigned long long)r[k][0], (unsigned long long)r[k][1]);
+        fprintf(f, "\t%s\n", s->key[0] == ~0ull ? "" : s->path);
+    }
+    for (int i = 0; i < nwanted; i++) fprintf(f, "w\t%s\n", wanted[i]);
+    ul();
+    jit_plan_write(f);
+    if (fclose(f) == 0) rename(tmp, plan_file);
+    else unlink(tmp);
+    pthread_mutex_unlock(&one);
+}
+
+struct pent {   /* a span to prepare */
+    uint64_t key[3];
+    size_t area, img, len, align, pool_lo, pool_hi, used_lo, used_hi, total;
+    int last, n, keyed;
+    uint64_t r[40][2];
+    char path[256];
+    uint8_t *lo;
+};
+
+static size_t seed_pool(uint64_t code) {   /* stubs: about 1-2% of the code; each pool takes 1/32 (both: 6%) */
+    return round_up(code / 32 < SPAN_ALIGN ? SPAN_ALIGN : code / 32, SPAN_ALIGN);
+}
+
+/* a span for a file that was never loaded: its program headers say where its code goes */
+static int pent_predict(const char *gpath, struct pent *e) {
+    char host[4096];
+    if (path_host(L_AT_FDCWD, gpath, host, sizeof host, 1) != 0) return -1;
+    int fd = open(host, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct layout L;
+    int ok = layout_of(fd, &L) == 0 && file_key(fd, e->key);
+    close(fd);
+    if (!ok) return -1;
+    e->len = round_up(L.extent + L.align, 16384);   /* (ld.so reserves up to one alignment more than the image) */
+    e->area = round_up(e->len, SPAN_ALIGN);
+    e->img = 0;
+    e->align = L.align;
+    e->pool_lo = e->pool_hi = seed_pool(L.code);
+    e->n = 0;
+    for (int i = 0; i < L.n && e->n < 40; i++)
+        if (L.seg[i].x) { e->r[e->n][0] = L.seg[i].lo; e->r[e->n][1] = L.seg[i].hi - L.seg[i].lo; e->n++; }
+    e->keyed = 1;
+    e->last = (int)launch_no;
+    snprintf(e->path, sizeof e->path, "%s", gpath);
+    return 0;
+}
+
+static int by_start(const void *a, const void *b) {
+    const uint64_t *x = a, *y = b;
+    return x[0] < y[0] ? -1 : x[0] > y[0];
+}
+static int by_last(const void *a, const void *b) {
+    const struct pent *x = a, *y = b;
+    if (x->keyed != y->keyed) return y->keyed - x->keyed;
+    return y->last - x->last;
+}
+
+/* Prepares what the plan at path lists (and writes it there from now on). Returns the number of debugger regions,
+ * -1 if some could not be made (what was made is used). */
+int code_plan_prepare(const char *path, char *msg, size_t msgsz) {
+    double t0 = now_s();
+    snprintf(plan_file, sizeof plan_file, "%s", path);
+    if (msg && msgsz) msg[0] = 0;
+    if (!txm) return 0;
+    if (!lxl_page) lxl_page = (size_t)getpagesize();   /* (also before a session: the first launch has no Linux root yet) */
+    struct pent *e = calloc(NSPAN, sizeof *e);
+    char *line = malloc(16384);
+    if (!e || !line) { free(e); free(line); return -1; }
+    int ne = 0, bad = 0;
+    long old = 0;
+    FILE *f = fopen(path, "r");
+    char (*want_l)[256] = calloc(256, sizeof *want_l);
+    int nw = 0;
+    while (f && fgets(line, 16384, f)) {
+        line[strcspn(line, "\n")] = 0;
+        char *tab = strchr(line, '\t');
+        if (tab) *tab++ = 0;
+        if (!strncmp(line, "lxl-plan 1 ", 11)) old = atol(line + 11);
+        else if (line[0] == 's' && ne < NSPAN) {
+            struct pent *p = &e[ne];
+            unsigned long long ino, k2, area, img;
+            int used = 0;
+            if (sscanf(line, "s %d %llu %llu %llu %llu %zu %zu %zu %zu %zu %zu %d%n", &p->last, &ino, &k2, &area, &img, &p->len,
+                       &p->align, &p->pool_lo, &p->pool_hi, &p->used_lo, &p->used_hi, &p->n, &used) != 12 || p->n > 40) continue;
+            p->area = area;
+            p->img = img;
+            char *q = line + used;
+            int k = 0;
+            for (; k < p->n; k++) {
+                unsigned long long a, b;
+                int m = 0;
+                if (sscanf(q, " %llx:%llx%n", &a, &b, &m) != 2) break;
+                p->r[k][0] = a;
+                p->r[k][1] = b;
+                q += m;
+            }
+            if (k < p->n || old + 1 - p->last > PLAN_KEEP) continue;
+            snprintf(p->path, sizeof p->path, "%s", tab ? tab : "");
+            uint64_t kk[3];
+            p->keyed = p->path[0] && path_key(p->path, kk) && kk[1] == ino && kk[2] == k2;
+            if (p->keyed) memcpy(p->key, kk, sizeof kk);
+            else { p->key[0] = ~0ull; p->key[1] = p->key[2] = 0; p->path[0] = 0; }
+            ne++;
+        } else if (line[0] == 'w' && tab && want_l && nw < 256) snprintf(want_l[nw++], 256, "%s", tab);
+        else if (line[0] == 'j' || line[0] == 'p') jit_plan_line(line, (int)(old + 1));
+    }
+    if (f) fclose(f);
+    launch_no = old + 1;
+    for (int i = 0; i < nw && ne < NSPAN; i++)   /* (one more span each, also for a file that has one) */
+        if (pent_predict(want_l[i], &e[ne]) == 0) ne++;
+    free(want_l);
+    /* spans for files never seen (new builds, a first setup, what an install brings): code memory of C bytes with
+     * D bytes after it for the data, as many as missing from the plan's spans of no file */
+    static const struct { uint64_t code, data; int count; } seeds[] = { { 32u << 20, 8u << 20, 1 }, { 8u << 20, 2u << 20, 4 },
+                                                                       { 2u << 20, 1u << 20, 16 } };
+    if (!getenv("LXL_NO_SEEDS")) {
+        int taken[NSPAN] = { 0 };
+        for (int c = 0; c < 3; c++) {
+            int have = 0;
+            for (int i = 0; i < ne && have < seeds[c].count; i++) {
+                if (e[i].keyed || taken[i] || !e[i].n) continue;
+                uint64_t big = 0;
+                for (int k = 0; k < e[i].n; k++) if (e[i].r[k][1] > big) big = e[i].r[k][1];
+                if (big >= seeds[c].code && e[i].area >= seeds[c].code + seeds[c].data) { taken[i] = 1; have++; }
+            }
+            for (; have < seeds[c].count && ne < NSPAN; have++) {
+                taken[ne] = 1;
+                struct pent *p = &e[ne++];
+                memset(p, 0, sizeof *p);
+                p->key[0] = ~0ull;
+                p->area = p->len = seeds[c].code + seeds[c].data;
+                p->align = SPAN_ALIGN;
+                p->pool_lo = p->pool_hi = seed_pool(seeds[c].code);
+                p->n = 1;
+                p->r[0][1] = seeds[c].code;
+                p->last = (int)launch_no;
+            }
+        }
+    }
+    /* files on disk first, then the shapes of files gone (new builds fit in them), newest first; within budget */
+    qsort(e, (size_t)ne, sizeof *e, by_last);
+    uint64_t budget = (uint64_t)(getenv("LXL_PLAN_MAX_MB") ? atol(getenv("LXL_PLAN_MAX_MB")) : 1536) << 20, sum = 0;
+    int ngeneric = 0, keep = 0;
+    for (int i = 0; i < ne; i++) {
+        struct pent *p = &e[i];
+        if (p->keyed && (p->used_lo || p->used_hi)) {   /* pools as big as twice what loads used, at least 64 KB */
+            size_t a = round_up(p->used_lo * 2 < SPAN_ALIGN ? SPAN_ALIGN : p->used_lo * 2, SPAN_ALIGN);
+            size_t b = round_up(p->used_hi * 2 < SPAN_ALIGN ? SPAN_ALIGN : p->used_hi * 2, SPAN_ALIGN);
+            if (a < p->pool_lo) p->pool_lo = a;
+            if (b < p->pool_hi) p->pool_hi = b;
+        }
+        p->total = p->pool_lo + p->area + p->pool_hi;
+        uint64_t code = p->pool_lo + p->pool_hi;
+        for (int k = 0; k < p->n; k++) code += p->r[k][1];
+        if (!p->keyed && (ngeneric >= 24 || code > (384ull << 20))) continue;
+        if (sum + code > budget) continue;
+        sum += code;
+        if (!p->keyed) ngeneric++;
+        e[keep++] = *p;
+    }
+    ne = keep;
+    /* spans aligned to 64 KB back to back in one block: a span's high pool, the next one's low pool and its first
+     * code segment make one region (one debugger call) */
+    uint64_t block = 0;
+    for (int i = 0; i < ne; i++) if (e[i].align <= SPAN_ALIGN && !(e[i].img % SPAN_ALIGN) && !(e[i].pool_lo % SPAN_ALIGN)) block += e[i].total;
+    uint8_t *b = block ? place((size_t)block, 0, SPAN_ALIGN) : NULL, *cur = b;
+    uint64_t (*rg)[2] = calloc((size_t)ne * 44 + 1, sizeof *rg);
+    int nr = 0;
+    for (int i = 0; i < ne && rg; i++) {
+        struct pent *p = &e[i];
+        if (cur && p->align <= SPAN_ALIGN && !(p->img % SPAN_ALIGN) && !(p->pool_lo % SPAN_ALIGN)) { p->lo = cur; cur += p->total; }
+        else if (!(p->lo = place(p->total, p->pool_lo + p->img, p->align))) { bad = 1; continue; }
+        uint64_t lo = (uint64_t)(uintptr_t)p->lo, a0 = lo + p->pool_lo;
+        rg[nr][0] = lo; rg[nr][1] = a0; nr++;
+        for (int k = 0; k < p->n; k++)
+            if (p->r[k][0] + p->r[k][1] <= p->area) { rg[nr][0] = a0 + p->r[k][0]; rg[nr][1] = a0 + p->r[k][0] + p->r[k][1]; nr++; }
+        rg[nr][0] = lo + p->total - p->pool_hi; rg[nr][1] = lo + p->total; nr++;
+    }
+    int regions = 0;
+    if (rg) {
+        qsort(rg, (size_t)nr, sizeof *rg, by_start);
+        lk();
+        for (int i = 0; i < nr && !bad; ) {
+            uint64_t lo = rg[i][0], hi = rg[i][1];
+            int j = i + 1;
+            while (j < nr && rg[j][0] <= hi) { if (rg[j][1] > hi) hi = rg[j][1]; j++; }
+            if (!arena_new((uint8_t *)(uintptr_t)lo, (size_t)(hi - lo))) bad = 1;
+            else regions++;
+            i = j;
+        }
+        /* the spans whose code memory is all there */
+        for (int i = 0; i < ne; i++) {
+            struct pent *p = &e[i];
+            if (!p->lo || nspans == NSPAN) continue;
+            uint8_t *a0 = p->lo + p->pool_lo;
+            int ok = arena_of(p->lo, p->pool_lo) && arena_of(p->lo + p->total - p->pool_hi, p->pool_hi);
+            for (int k = 0; k < p->n && ok; k++) if (p->r[k][0] + p->r[k][1] <= p->area) ok = arena_of(a0 + p->r[k][0], p->r[k][1]) != NULL;
+            if (!ok) continue;
+            struct span *s = &spans[nspans++];
+            memset(s, 0, sizeof *s);
+            memcpy(s->key, p->key, sizeof s->key);
+            s->lo = p->lo;
+            s->total = p->total;
+            s->len = p->len;
+            s->pool_lo = p->pool_lo;
+            s->pool_hi = p->pool_hi;
+            s->img = p->pool_lo + p->img;
+            s->align = p->align;
+            s->used_lo = p->used_lo;
+            s->used_hi = p->used_hi;
+            s->last = p->last;
+            snprintf(s->path, sizeof s->path, "%s", p->path);
+        }
+        ul();
+    }
+    int nspan = 0, nfile = 0;
+    for (int i = 0; i < ne; i++) { nspan += e[i].lo != NULL; nfile += e[i].lo && e[i].keyed; }
+    long jr = 0;
+    uint64_t jb = 0;
+    if (!bad && jit_plan_prepare(&jr, &jb) != 0) bad = 1;
+    plan_dirty = 1;
+    lxl_log("prepared %llu MB of code memory in %d spans (%d for program files, the rest for new ones) and %llu MB in %ld "
+            "JIT regions: %d + %ld debugger regions, %.2f s%s", (unsigned long long)(sum >> 20), nspan, nfile,
+            (unsigned long long)(jb >> 20), jr, regions, jr, now_s() - t0, bad ? " (some could not be made)" : "");
+    if (msg && msgsz)
+        snprintf(msg, msgsz, "%llu MB for %d program files and new ones, %llu MB JIT, %.1f s", (unsigned long long)((sum + jb) >> 20),
+                 nfile, (unsigned long long)(jb >> 20), now_s() - t0);
+    free(rg);
+    free(e);
+    free(line);
+    nwanted = 0;
+    return bad ? -1 : regions + (int)jr;
+}
+
+/* Lets the debugger go (StikDebug's universal.js: brk #0xf00d with x16 = 0). From now on code memory comes only from
+ * what is prepared. */
+void code_detach(void) {
+    if (!txm || detached) return;
+#ifdef __APPLE__
+    if (!fake_txm && traced_now() == 1) {
+        extern void lxl_jit26_detach(void);
+        lxl_jit26_detach();
+        lxl_log("the debugger was let go: code memory now comes from what was prepared at launch");
+    }
+#endif
+    detached = 1;
+}
+int code_detached(void) { return detached; }
+long code_missing(void) { return n_missing; }
+void code_missed(void) { __atomic_add_fetch(&n_missing, 1, __ATOMIC_RELAXED); plan_dirty = save_soon = 1; }   /* (jit.c's) */
+long code_launch(void) { return launch_no; }
+void code_fit_stats(long *fitted, long *missed) { *fitted = n_fitted; *missed = n_missing; }

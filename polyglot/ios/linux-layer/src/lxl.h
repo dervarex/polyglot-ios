@@ -3,6 +3,7 @@
  * stub that calls lxl_syscall(), which does the call with the host's own functions. */
 #pragma once
 #include <stdint.h>
+#include <stdio.h>
 #include <stddef.h>
 #include <sys/types.h>
 
@@ -84,6 +85,19 @@ int code_patch(uint8_t *file0, uint64_t flo, uint64_t fhi, int fd, const char *n
 int code_protect(void *addr, size_t len, int prot);   /* mprotect that knows about code memory */
 void code_pool(uint8_t *lo, size_t size, int down);   /* reserved memory for stubs (around a loaded image) */
 uint8_t *code_reserve(void *hint, size_t len, int fd);
+/* the code plan (TXM; code.c): what earlier launches used, prepared at launch; then the debugger is let go */
+int code_plan_prepare(const char *path, char *msg, size_t msgsz);   /* debugger regions made, -1: some failed */
+void code_plan_save(int force);      /* (done as programs end, at most every 2 s; force: now) */
+void code_detach(void);              /* lets the debugger go: no new code memory from now on */
+int code_detached(void);
+long code_missing(void);             /* loads since then that found no prepared code memory */
+long code_launch(void);              /* this launch's number in the plan */
+void code_fit_stats(long *fitted, long *missed);
+void code_missed(void);   /* a JIT commit found no code memory (counted by code_missing) */
+void code_loading(const char *gpath);   /* this thread starts gpath (what it needs, should code memory be missing) */
+void jit_plan_write(FILE *f);        /* jit.c: its part of the plan */
+void jit_plan_line(const char *line, int launch);
+int jit_plan_prepare(long *nregions, uint64_t *bytes);
 void lxl_crash_report(int sig, uint64_t addr, uint64_t pc, uint64_t lr, uint64_t sp, const uint64_t *x, const char *how);
 void lxl_catch_thread(uint64_t host_sp);   /* Apple: this thread's faults go to lxl first (0: no longer) */
 void lxl_catch_probe(const void *lo, const void *hi);   /* a fault in [lo, hi) returns ~0 to the caller; NULL: stop */
@@ -143,6 +157,14 @@ int lxl_wait(long pid, int timeout_ms, int *code);   /* 0: ended (code: exit sta
                                                          after timeout_ms (-1: wait for ever), -1: unknown pid */
 void lxl_signal(long pid, int sig);          /* sig to every process of what pid started (9: stop it for sure) */
 void lxl_dump(void);                         /* lxl_log: every process and where each thread is (a hang, before stopping it) */
+/* iOS 26+ (TXM): code memory comes from the debugger, which answers only for a while after it attached. Right after
+ * lxl_session_open, while it is fresh: lxl_plan_prepare (everything the plan at path says earlier launches used;
+ * the plan is kept up to date there), then lxl_detach. After that programs get only prepared code memory; one that
+ * finds none fails and is noted for the next launch (lxl_missing counts them: the app asks for a relaunch). */
+int lxl_plan_prepare(const char *path, char *msg, size_t msgsz);   /* regions made; -1: some could not be */
+void lxl_detach(void);
+long lxl_missing(void);
+void lxl_plan_save(void);                    /* now (it is also saved as programs end) */
 struct lxl_tty *lxl_tty_new(int out_fd);     /* a terminal; what programs write (and echo) goes to out_fd */
 int lxl_tty_fd(struct lxl_tty *t);
 void lxl_tty_input(struct lxl_tty *t, const void *data, size_t n);   /* typed (^C: SIGINT to the foreground group) */

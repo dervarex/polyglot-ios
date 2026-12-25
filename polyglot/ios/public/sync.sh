@@ -7,6 +7,7 @@
 #     --mirror  clone of dervarex/polyglot-ios (default /home/user/polyglot-ios)
 #     --run     workflows to start after the push (lxl, app, e2e, jvm); --only: languages for the e2e run;
 #     --txm: the e2e run with code memory as on the iPad (LXL_FAKE_TXM=1)
+#     --plan: also as the app since 2026-12-25: each lxl run prepares the code plan, then lets the debugger go
 #   SESSION_URL=<claude session link> adds a Claude-Session trailer to the commit
 # Docs: polyglot/ios/docs/build.md#mac-runs-through-the-public-mirror
 set -euo pipefail
@@ -17,6 +18,7 @@ while [ $# -gt 0 ]; do
     --run) RUN=$2; shift 2 ;;
     --only) ONLY=$2; shift 2 ;;
     --txm) TXM=1; shift ;;
+    --plan) PLAN=1; TXM=1; shift ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -68,7 +70,7 @@ for w in ${RUN//,/ }; do
     *) echo "unknown workflow $w (lxl, app, e2e, jvm)" >&2; exit 2 ;;
   esac
   if [ "$w" = e2e ]; then
-    gh api -X POST "repos/dervarex/polyglot-ios/actions/workflows/$f/dispatches" -f ref=main -f "inputs[only]=${ONLY:-}" -f "inputs[txm]=${TXM:-}"
+    gh api -X POST "repos/dervarex/polyglot-ios/actions/workflows/$f/dispatches" -f ref=main -f "inputs[only]=${ONLY:-}" -f "inputs[txm]=${TXM:-}" -f "inputs[plan]=${PLAN:-}"
   else
     gh api -X POST "repos/dervarex/polyglot-ios/actions/workflows/$f/dispatches" -f ref=main
   fi
