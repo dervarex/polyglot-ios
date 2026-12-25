@@ -45,6 +45,21 @@ instructions rewritten), so it is no longer the signed file. In TXM mode (`code_
   (about 7 MB for a small program) is kept when it ends and given to the next JVM, so repeated runs need no new
   regions. Not tried on an iPad yet (2026-12-25): measured on a Mac with `LXL_FAKE_TXM=1` only.
 
+### Testing the code plan on the iPad (first time: 2026-12-25)
+
+What to expect, and what to report back:
+- Open Polyglot through StikDebug as always. Settings shows "Prepared at launch" (MB, spans, seconds) and
+  "Debugger" (let go). With an empty plan expect about 150-250 MB and well under a second (Mac and qemu:
+  0.03-0.5 s; the iPad prepares ~480 MB/s, plus one debugger round trip per region).
+- When something was missing, a banner asks for a relaunch: close Polyglot completely (app switcher), open it
+  through StikDebug again. An install that hit it continues by itself after the relaunch.
+- Expected relaunches (Mac CI, plan from empty): Debian setup 0-1, the build tools 1, Java 1 (its JIT code
+  cache is learned in the first run), Rust 1-2 (rustup, then rustc with clang for linking), C with cmake 1.
+  More than 3 for one install is a bug: the lxl log (Settings) and `Application Support/Linux/lxl-plan.txt`
+  tell what was missing.
+- A crash with SIGTRAP (signal 5) at `brk` must not happen any more: after the launch lxl never asks the
+  debugger. If it does, that is a bug.
+
 Details and measurements: `knowledge/apple/ios-jit.md`. Older iOS, or a debugger without the script, uses mode
 2 (write, then `mprotect` to read+exec). The simulator always uses mode 2.
 

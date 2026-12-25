@@ -2061,9 +2061,10 @@ static int pent_predict(const char *gpath, struct pent *e) {
     e->area = round_up(e->len, SPAN_ALIGN);
     e->img = 0;
     e->align = L.align;
-    /* (never seen: its stub need is not known; stubs take about 1% of the code, give each pool 3%, at most what a load
-     * with the debugger starts with; a pool used up grows next launch) */
-    size_t pc = round_up(L.code / 32, SPAN_ALIGN), pf = pool_for(e->len);
+    /* (never seen: its stub need is not known; stubs take 0.2% (LLVM) to 4% (librustc_driver) of the code, and
+     * either pool may have to hold most of them: code/16 each, at most what a load with the debugger starts with
+     * (enough for both); a pool used up grows next launch) */
+    size_t pc = round_up(L.code / 16, SPAN_ALIGN), pf = pool_for(e->len);
     e->pool_lo = e->pool_hi = pc < SPAN_ALIGN ? SPAN_ALIGN : pc > pf ? pf : pc;
     e->n = 0;
     for (int i = 0; i < L.n && e->n < 40; i++)

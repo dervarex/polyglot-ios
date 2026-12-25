@@ -52,8 +52,10 @@ cannot be prepared by a script that has already detached."
      Without that, apt died at the first library it missed and each launch got one step further (the base install
      took 3 relaunches on the Mac); with it the first launch ran apt, dpkg, perl, git and curl with no miss (161 MB
      in 133 spans under qemu).
-   - Predicted spans get stub pools of 3% of their code (at least 64 KB), not what a load with the debugger starts
-     with (512 KB a side at least): 130 small programs would otherwise cost 130 MB of pools.
+   - Predicted spans get stub pools of code/16 a side (at least 64 KB, at most what a load with the debugger
+     starts with), not that start size itself (512 KB a side at least): 130 small programs would otherwise cost
+     130 MB of pools. Stubs take 0.2% (Debian's LLVM) to 4% (rustup's librustc_driver) of the code; 3% a side
+     was too little for librustc_driver.
    - Programs and ld.so are loaded by lxl's own loader, which reserves just the image; libraries by glibc's,
      which reserves an alignment more. A prediction uses the right one, or the file never gets its span back.
    - What the loading program needs next (the closure) leaves out libraries that have a span already: a
