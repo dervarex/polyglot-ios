@@ -93,7 +93,8 @@ final class AppModel {
         }
         checkJit()
         guard case .starting = phase else { return }
-        linux.prepareCodeMemory()
+        // (off the main thread: from an empty plan the debugger prepares a few hundred regions, ~2-3 s)
+        await Task.detached(priority: .userInitiated) { linux.prepareCodeMemory() }.value
         if linux.extracted {   // (set up, or unpacked and setting up was stopped by a relaunch: it goes on)
             await setUpDebian()
         } else {

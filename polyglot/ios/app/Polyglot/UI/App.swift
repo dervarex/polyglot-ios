@@ -114,7 +114,10 @@ struct SetupView: View {
     @ViewBuilder private var content: some View {
         switch app.phase {
         case .starting:
-            ProgressView().controlSize(.large)
+            VStack(spacing: 12) {
+                ProgressView().controlSize(.large)
+                Text("Preparing memory for Linux programs").font(.callout).foregroundStyle(.secondary)
+            }
         case .needsJit(let why):
             card {
                 Label("JIT is needed", systemImage: "bolt.slash.fill").font(.headline).foregroundStyle(.orange)
