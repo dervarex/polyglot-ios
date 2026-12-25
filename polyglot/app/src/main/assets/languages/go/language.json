@@ -1,0 +1,28 @@
+{
+  "id": "go",
+  "name": "Go",
+  "description": "Go 1.24 (Debian) with modules, go vet, gofmt. Language server: gopls.",
+  "badge": "Go", "color": "#00ADD8",
+  "extensions": ["go"],
+  "fileNames": ["go.mod", "go.sum"],
+  "grammar": "go",
+  "comment": "//",
+  "size": "≈ 450 MB",
+  "check": "command -v go && command -v gopls",
+  "version": "go version; gopls version | head -1",
+  "runFile": "go run \"$FILE\"",
+  "templates": [
+    {"id": "file", "name": "Single file", "description": "main.go (+ go.mod so packages can be added)", "dir": "templates/file", "open": "main.go", "expect": "Hello from Go"},
+    {"id": "module", "name": "Go module", "description": "Program + package with tests, go vet", "dir": "templates/module", "open": "main.go",
+     "build": "go build -o \"$OUT/{{name}}\" .", "run": "go run .", "test": "go test ./...", "check": "go vet ./...", "detect": ["go.mod"], "expect": "Hello, world"}
+  ],
+  "errors": ["loc", "go"],
+  "packages": {
+    "add": "go get \"$PKG\" && go mod tidy", "remove": "go get \"$PKG\"@none && go mod tidy", "list": "go list -m all",
+    "hint": "module path, e.g. github.com/google/uuid",
+    "search": "https://pkg.go.dev/search?q={}"
+  },
+  "lsp": {"command": "gopls", "languageId": "go", "check": "command -v gopls"},
+  "format": "gofmt -w \"$FILE\"",
+  "selftest": {"errorFile": "samples/error.go", "errorLine": 6, "completionFile": "samples/completion.go", "completionLine": 6, "completionColumn": 12, "completionExpect": "Println"}
+}

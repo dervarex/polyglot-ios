@@ -1,0 +1,8 @@
+{
+  "id": "gradle", "name": "Gradle", "kind": "component",
+  "description": "Gradle build tool (official distribution) for Java and Kotlin projects",
+  "requires": ["jdk"],
+  "size": "≈ 150 MB",
+  "check": "command -v gradle && gradle --version >/dev/null 2>&1",
+  "version": "gradle --version 2>/dev/null | grep '^Gradle'"
+}

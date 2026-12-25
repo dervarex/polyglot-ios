@@ -1,0 +1,72 @@
+{
+  "id": "javascript",
+  "name": "JavaScript",
+  "description": "Node.js 20 + npm. Language server: TypeScript 7 (native, also checks JavaScript).",
+  "badge": "JS",
+  "color": "#F7DF1E",
+  "extensions": [
+    "js",
+    "mjs",
+    "cjs",
+    "jsx"
+  ],
+  "fileNames": [
+    "package.json"
+  ],
+  "grammar": "javascript",
+  "comment": "//",
+  "requires": [
+    "node"
+  ],
+  "size": "≈ 150 MB",
+  "check": "command -v node && command -v tsc",
+  "version": "node --version; npm --version | sed 's/^/npm /'",
+  "runFile": "node \"$FILE\"",
+  "templates": [
+    {
+      "id": "file",
+      "name": "Single file",
+      "description": "One script, run with node",
+      "dir": "templates/file",
+      "open": "main.js",
+      "expect": "Hello from JavaScript"
+    },
+    {
+      "id": "npm",
+      "name": "npm project",
+      "description": "package.json, ES modules, node:test tests, npm packages",
+      "dir": "templates/npm",
+      "open": "src/index.js",
+      "build": "npm install --no-audit --no-fund",
+      "run": "[ -d node_modules ] || npm install --no-audit --no-fund; npm start --silent",
+      "test": "npm test --silent",
+      "detect": [
+        "package.json"
+      ],
+      "expect": "Hello, world"
+    }
+  ],
+  "errors": [
+    "node"
+  ],
+  "packages": {
+    "add": "if [ -f package.json ]; then npm install --no-audit --no-fund \"$PKG\"; else npm install -g --no-audit --no-fund \"$PKG\"; fi",
+    "remove": "if [ -f package.json ]; then npm uninstall \"$PKG\"; else npm uninstall -g \"$PKG\"; fi",
+    "list": "if [ -f package.json ]; then npm ls --depth=0; else npm ls -g --depth=0; fi",
+    "hint": "npm package, e.g. lodash",
+    "search": "https://www.npmjs.com/search?q={}"
+  },
+  "lsp": {
+    "command": "tsc --lsp --stdio",
+    "languageId": "javascript",
+    "check": "tsc --version | grep -q 'Version [7-9]'"
+  },
+  "selftest": {
+    "errorFile": "samples/error.js",
+    "errorLine": 3,
+    "completionFile": "samples/completion.js",
+    "completionLine": 2,
+    "completionColumn": 8,
+    "completionExpect": "toUpperCase"
+  }
+}

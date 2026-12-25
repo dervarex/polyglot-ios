@@ -1,0 +1,6 @@
+{
+  "description": "Node.js (Debian) without JIT. Language server: typescript-language-server (TypeScript 5).",
+  "install": "ios/install.sh",
+  "check": "command -v node && command -v tsc && command -v typescript-language-server",
+  "lsp": {"command": "typescript-language-server --stdio", "languageId": "javascript", "check": "command -v typescript-language-server"}
+}

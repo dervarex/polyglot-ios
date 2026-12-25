@@ -1,0 +1,119 @@
+# Troubleshooting
+
+Each entry: what you see → why → what fixed it (or what to do). Newest first within a section.
+
+## lxl messages
+
+**`lxl: system call N not supported (ENOSYS)`**
+The program used a Linux system call lxl does not implement. The program usually copes (falls back) or fails.
+Look up N in `src/linux_abi.h` or the kernel's `include/uapi/asm-generic/unistd.h` (arm64 uses the generic
+table), then implement it in `src/sys.c` (`lxl_syscall`'s switch). Test it with a small C program
+([testing.md](testing.md)). Examples fixed this way: 84 `sync_file_range` (dpkg), 232 `mincore` (apt),
+102/103 `getitimer`/`setitimer`, 115 `clock_nanosleep` with `TIMER_ABSTIME` (python's `time.sleep` got
+EINVAL, so ^C never reached it).
+
+**`lxl: <path>: not a position-independent 64-bit arm program`**
+A fixed-address (`ET_EXEC`) program. It cannot be loaded on macOS/iOS. See
+[languages.md](languages.md#what-cannot-run-and-why). Known cases: `python3.X` (use the launcher), gcc's driver
+and `cc1` (use clang), Go programs, `rust-lld`.
+
+**`lxl: child: not found`** after `execve("/proc/self/exe", …)`
+`/proc/self/exe` as an execve path is not supported. Still open. A program doing this needs it added to
+`src/path.c`/`sys_execve`.
+
+**A crash report with a library and offset**, e.g. `pc = 0x4001... (cargo+0x819660)`
+lxl prints where the program crashed; the offset is the file's own address (since 2026-12-25; before, it was the
+file offset, which differs by 0x10000 in rustup's binaries), so `objdump -d --start-address=0x819660 FILE` and
+`nm FILE | sort` name the function. How the Rust 1.101 crashes were found, in this order (each step a few
+seconds to a minute under qemu):
+1. Run the same program under plain qemu without lxl (`qemu-aarch64 -L ROOT ROOT/path/prog args`, `HOME` set).
+   If it works there, the bug is lxl's.
+2. `LXL_X18_ONLY=0:100000000` (every x18 rewrite, with the real x18 kept in step) and `LXL_X18_ONLY=0:0` (none).
+   Works with none: a wrong x18 rewrite; bisect lo:hi with a script that prints crash/ok (the rewrite that
+   breaks it is logged when hi = lo + 1). Works with all mirrored but not normally: something uses the real
+   x18 behind the slot (that was `mrs x18, tpidr_el0`).
+3. `pc is in an lxl stub:` in the report: the stub's instructions and its branch back (`-> lib+0x...`) say which
+   program instruction it stands for.
+4. `--trace` for the system calls before the crash (e.g. which config files cargo read, getuid before
+   OpenSSL started).
+Then a small C program in `linux-layer/test/` that reproduces it (inline asm for instruction forms), failing
+before the fix and passing after, added to `ci/macos.sh` and `app/tests.c`.
+
+**node/npm crashes at once in `memset` called from libuv (`uv_set_process_title`)**
+libuv overwrites the argv area with the process title and expects Linux's start-stack layout (argv[0] lowest,
+strings one after another). lxl laid them out the other way round until 2026-12-25 (`start_stack` in
+`src/main.c`); `test/misc.c` run with arguments checks it.
+
+**`lxl: fork: other threads did not stop within 2 s; going on`**
+A program with threads forked while one of its threads was in a system call that lxl's fork does not know as
+waiting (`waits_writing` in `sys.c`). The fork waits 2 s, then the child runs while that thread is still loose,
+and what the call writes may be undone. Add the call (with the memory it writes) to `waits_writing`. Was
+`epoll_pwait` (tokio in rustup/cargo, fixed 2026-12-25, `test/forkepoll.c`).
+
+**A step hangs with no output under qemu**
+With `E2E_TIME_FACTOR=10` a hanging install waits up to 4 hours for lxl's thread dump. Run the step alone with
+`--timeout 600` (see [testing.md](testing.md)); the dump lists each process and the call each thread waits in.
+
+## Install / apt / dpkg
+
+**`/usr/bin/python3.13: not a position-independent 64-bit arm program` in a postinst** (installing node,
+cmake, …)
+A package pulled in `python3.X-minimal` as a dependency, and its postinst ran Debian's python before the
+launcher existed. Fix (2026-12-25): `ios-lib.sh` wraps `apt_install`, simulates the install, and puts the
+launcher in first. If it still happens, run `python_launcher 3.X` by hand, then
+`dpkg --configure -a && apt-get -f install`.
+
+**`E: Unlocking the slave of master fd 12 failed! - unlockpt (22: Invalid argument)`**
+apt/dpkg wanted a pseudo-terminal for its log. lxl's tty is not a real pty. Fix: `Dpkg::Use-Pty "0";` in
+`/etc/apt/apt.conf.d/99polyglot` (`guest/setup.sh`).
+
+**dpkg's debconf postinst scripts die with SIGSEGV/SIGILL** (ca-certificates, …)
+`sh` set a SIGCHLD handler, then exec'd perl. lxl kept the handler's address, which pointed into sh's old
+memory, so the next SIGCHLD jumped there. Fix (2026-12-24): `execve` resets caught handlers to default, keeps
+ignored ones, and clears the sigaltstack, as Linux does (`test/execsig.c`).
+
+**dpkg hangs unpacking a package**
+Debian's `dpkg-deb` forks a child that writes into a pipe the parent reads, without exec. lxl runs a forked
+child until it execs or exits while the parent waits, so that deadlocks. Fix: `guest/dpkg-deb.c` does the same
+in one process (`dpkg-divert`ed over the original, which stays as `dpkg-deb.distrib`).
+
+**Everything after one failed language fails too** (e2e)
+dpkg was left half-configured. e2e retries `dpkg --configure -a && apt-get -y -f install` once. Read the first
+FAIL in `results.txt`, not the later ones.
+
+**Files that differ only in case go missing** (e2e on macOS)
+APFS on macOS is case-insensitive by default, while Debian (`linux-libc-dev`'s netfilter headers) has such
+files. `e2e/ci.sh` makes a case-sensitive volume. iOS app containers are case-sensitive.
+
+## Terminal
+
+**An interactive bash runs builtins but hangs on every external command**
+bash with job control puts each command in its own process group and waits for the terminal. lxl has no real
+process groups, so the child stops. `set +m` in an rcfile does not help: bash turns job control back on after
+reading its startup files. Fix: `guest/bashrc` sets `PROMPT_COMMAND="set +m…"`. It runs before every prompt,
+after the startup files (checked with strace on Linux bash 5.2: no more `setpgid` in the children).
+
+**^C does nothing in a program**
+Check the program has a SIGINT handler or default action (`--trace` shows the `rt_sigaction`). The tty sends
+SIGINT to the foreground program. For a shell without job control that is the whole session minus the shell.
+A second ^C within 3 s sends SIGKILL.
+
+## The app
+
+**"JIT is needed"** → No debugger attached. Launch through StikDebug with `universal.js` ([device.md](device.md)).
+**"Polyglot ended while asking the debugger for code memory last time"** → The probe's `brk #0xf00d` killed the
+app (the debugger was attached without the script). Attach with the script, then *Check Again*.
+**App stuck ~2 minutes, then Linux programs fail** → A fault reached the debugger (seen in the test app before
+per-thread exception ports). Should not happen now; if it does, note the step and look at the lxl log.
+
+## Building
+
+**`Validate plug-in "SwiftTermBuildInfoPlugin"`, BUILD FAILED** → xcodebuild needs
+`-skipPackagePluginValidation` (`app/ci.sh` passes it).
+**`KeyError: 'build'` in e2e** → The `build` component's folder was git-ignored (an old `build/` rule) and
+never committed. `polyglot/.gitignore` now has `!app/src/main/assets/languages/build/`.
+**Swift compile errors in UI files only on the Mac** → Type-check Core/Platform on Linux first
+([build.md](build.md#checking-on-linux)). For UI files, read the package sources: required protocol members
+(Runestone `Theme`, SwiftTerm `TerminalViewDelegate`) have no default.
+**Safety check refuses a command** with an inline `bash -c "… rm …"` → Put the script in a file instead of
+inlining it.

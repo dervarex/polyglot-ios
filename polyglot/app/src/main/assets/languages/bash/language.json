@@ -1,0 +1,33 @@
+{
+  "id": "bash",
+  "name": "Bash",
+  "description": "GNU Bash with ShellCheck. Language server: bash-language-server (uses ShellCheck).",
+  "badge": "sh", "color": "#4EAA25",
+  "extensions": ["sh", "bash"],
+  "fileNames": [".bashrc", ".profile", ".bash_profile"],
+  "grammar": "shellscript",
+  "comment": "#",
+  "requires": ["node"],
+  "size": "≈ 160 MB (with Node.js for the language server)",
+  "check": "command -v bash && command -v shellcheck && command -v bash-language-server",
+  "version": "bash --version | head -1; shellcheck --version | sed -n 2p",
+  "runFile": "bash \"$FILE\"",
+  "templates": [
+    {"id": "file", "name": "Single file", "description": "One script", "dir": "templates/file", "open": "main.sh", "expect": "Hello from Bash",
+     "check": "shellcheck -x -f gcc \"$FILE\""},
+    {"id": "project", "name": "Script project", "description": "main.sh + lib/ functions + tests, checked with ShellCheck",
+     "dir": "templates/project", "open": "main.sh",
+     "run": "bash main.sh", "test": "bash tests/run.sh", "check": "shellcheck -x -f gcc main.sh lib/*.sh tests/*.sh",
+     "detect": ["main.sh"], "expect": "Hello, world"}
+  ],
+  "errors": ["bash", "gcc"],
+  "packages": {
+    "add": "apt-get install -y \"$PKG\"",
+    "remove": "apt-get remove -y \"$PKG\"",
+    "list": "apt list --installed 2>/dev/null | tail -n +2",
+    "hint": "Debian package (command-line tool), e.g. jq",
+    "search": "https://packages.debian.org/search?suite=trixie&keywords={}"
+  },
+  "lsp": {"command": "bash-language-server start", "languageId": "shellscript", "check": "command -v bash-language-server"},
+  "selftest": {"errorFile": "samples/error.sh", "errorLine": 3, "completionFile": "samples/completion.sh", "completionLine": 2, "completionColumn": 4, "completionExpect": "echo"}
+}

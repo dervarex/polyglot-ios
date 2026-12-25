@@ -1,0 +1,31 @@
+{
+  "id": "csharp",
+  "name": "C#",
+  "description": ".NET 10 SDK: single-file apps (dotnet run file.cs), solutions with xUnit tests, NuGet. Language server: csharp-ls (Roslyn).",
+  "badge": "C#", "color": "#9B4F96",
+  "extensions": ["cs", "csx"],
+  "fileNames": [],
+  "grammar": "csharp",
+  "comment": "//",
+  "size": "≈ 900 MB",
+  "check": "command -v dotnet && dotnet --list-sdks | grep -q '^10\\.' && test -x $HOME/.dotnet/tools/csharp-ls",
+  "version": "dotnet --version | sed 's/^/.NET SDK /'",
+  "runFile": "dotnet run \"$FILE\"",
+  "templates": [
+    {"id": "file", "name": "Single file", "description": "main.cs, run with dotnet run (file-based app)", "dir": "templates/file", "open": "main.cs", "expect": "Hello from C#"},
+    {"id": "solution", "name": "Solution (app + tests)", "description": "Console app and xUnit test project", "dir": "templates/solution", "open": "src/{{Pascal}}/Program.cs",
+     "build": "dotnet build -v q", "run": "dotnet run --project src/{{Pascal}}", "test": "dotnet test -v q", "detect": ["*.sln"], "expect": "Hello, world"}
+  ],
+  "errors": ["msbuild"],
+  "packages": {
+    "add": "p=$(ls src/*/*.csproj 2>/dev/null | head -1); if [ -n \"$p\" ]; then dotnet add \"$p\" package $PKG; else sed -i \"1i #:package $PKG\" \"$FILE\"; fi",
+    "remove": "p=$(ls src/*/*.csproj 2>/dev/null | head -1); if [ -n \"$p\" ]; then dotnet remove \"$p\" package $PKG; else sed -i \"\\|^#:package $PKG|d\" \"$FILE\"; fi",
+    "list": "dotnet list package 2>/dev/null || grep '^#:package' \"$FILE\"",
+    "hint": "NuGet package, e.g. Newtonsoft.Json (single file: Name@version)",
+    "search": "https://www.nuget.org/packages?q={}"
+  },
+  "lsp": {"command": "exec $HOME/.dotnet/tools/csharp-ls", "languageId": "csharp", "check": "test -x $HOME/.dotnet/tools/csharp-ls"},
+  "format": "dotnet format whitespace --include \"$FILE\" 2>/dev/null || dotnet format --include \"$FILE\"",
+  "selftest": {"errorFile": "samples/Error.cs", "errorLine": 3, "template": "solution", "errorCommand": "dotnet build -v q",
+    "completionFile": "samples/Completion.cs", "completionLine": 3, "completionColumn": 11, "completionExpect": "ToUpper"}
+}

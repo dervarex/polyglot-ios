@@ -1,0 +1,11 @@
+{
+  "description": "Clang (C17), make, CMake. Language server: clangd.",
+  "install": "ios/install.sh",
+  "check": "command -v gcc && command -v clangd && command -v cmake",
+  "templates": [
+    {
+      "id": "file",
+      "description": "One file, compiled with clang"
+    }
+  ]
+}

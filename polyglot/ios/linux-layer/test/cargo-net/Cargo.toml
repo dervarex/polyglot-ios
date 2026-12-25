@@ -1,0 +1,8 @@
+[package]
+name = "cargo-net"
+version = "0.1.0"
+edition = "2021"
+
+# from crates.io: cargo downloads the index entry and the crate over HTTPS (lxl's sockets, DNS, the root's CA bundle)
+[dependencies]
+itoa = "1"

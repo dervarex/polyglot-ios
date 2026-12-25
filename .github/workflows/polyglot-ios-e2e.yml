@@ -1,0 +1,30 @@
+# Polyglot for iOS: install every iPad language through lxl on a macOS arm64 runner and build/run/test its
+# templates, exactly as the app does (polyglot/ios/e2e, docs: polyglot/ios/docs/testing.md).
+name: polyglot-ios-e2e
+on:
+  # macOS minutes count 10x and the account's included usage ran out on 2026-12-25 because every push started
+  # these: run them by hand only (gh api -X POST .../actions/workflows/polyglot-ios-e2e.yml/dispatches -f ref=<branch>)
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'languages, comma-separated (empty: all)'
+        default: ''
+permissions:
+  contents: read
+jobs:
+  e2e:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            polyglot/ios
+            polyglot/app/src/main/assets/languages
+      - name: Languages end to end
+        run: polyglot/ios/e2e/ci.sh ${{ github.event.inputs.only && format('--only {0}', github.event.inputs.only) || '' }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-e2e
+          path: polyglot/ios/out/

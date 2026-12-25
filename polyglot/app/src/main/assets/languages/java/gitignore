@@ -1,0 +1,9 @@
+# Java
+*.class
+*.log
+hs_err_pid*
+target/
+build/
+out/
+.gradle/
+.kotlin/

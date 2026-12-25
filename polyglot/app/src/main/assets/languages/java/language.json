@@ -1,0 +1,32 @@
+{
+  "id": "java",
+  "name": "Java",
+  "description": "OpenJDK 25, Maven, Gradle. Language server: Eclipse JDT LS.",
+  "badge": "Jv", "color": "#E76F00",
+  "extensions": ["java"],
+  "fileNames": ["pom.xml", "build.gradle"],
+  "grammar": "java",
+  "comment": "//",
+  "requires": ["jdk", "gradle"],
+  "size": "≈ 700 MB (JDK, Maven, Gradle, JDT LS)",
+  "check": "command -v javac && command -v mvn && command -v jdtls",
+  "version": "javac -version 2>&1; mvn -v 2>/dev/null | head -1; gradle --version 2>/dev/null | grep '^Gradle'",
+  "runFile": "java \"$FILE\"",
+  "templates": [
+    {"id": "file", "name": "Single file", "description": "Main.java, run directly by java", "dir": "templates/file", "open": "Main.java", "expect": "Hello from Java"},
+    {"id": "maven", "name": "Maven project", "description": "pom.xml, JUnit 5 tests", "dir": "templates/maven", "open": "src/main/java/com/example/App.java",
+     "build": "mvn -q -B compile", "run": "mvn -q -B -DskipTests package && java -cp target/classes com.example.App", "test": "mvn -q -B test",
+     "detect": ["pom.xml"], "expect": "Hello, world"},
+    {"id": "gradle", "name": "Gradle project", "description": "build.gradle.kts (application plugin), JUnit 5 tests", "dir": "templates/gradle", "open": "src/main/java/com/example/App.java",
+     "build": "gradle -q build -x test", "run": "gradle -q run", "test": "gradle -q test", "detect": ["settings.gradle.kts"], "expect": "Hello, world"}
+  ],
+  "errors": ["gcc", "maven", "gradle", "javarun"],
+  "packages": {
+    "add": "pg-jvm-dep add \"$PKG\"", "remove": "pg-jvm-dep remove \"$PKG\"",
+    "list": "if [ -f pom.xml ]; then mvn -q -B dependency:list; else gradle -q dependencies --configuration runtimeClasspath; fi",
+    "hint": "group:artifact:version, e.g. com.google.code.gson:gson:2.11.0",
+    "search": "https://central.sonatype.com/search?q={}"
+  },
+  "lsp": {"command": "jdtls", "languageId": "java", "check": "command -v jdtls"},
+  "selftest": {"errorFile": "samples/Error.java", "errorLine": 3, "completionFile": "samples/Completion.java", "completionLine": 3, "completionColumn": 26, "completionExpect": "println"}
+}

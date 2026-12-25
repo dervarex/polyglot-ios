@@ -1,0 +1,12 @@
+{
+  "description": "OpenJDK 25 with the Zero interpreter (no JIT on iPad: compiling and running work, but slowly), Maven. No language server: JDT LS is far too slow without a JIT.",
+  "requires": ["jdk"],
+  "size": "≈ 450 MB (JDK, Zero VM, Maven)",
+  "install": "ios/install.sh",
+  "check": "command -v javac && command -v mvn",
+  "version": "java -version 2>&1 | tail -1; mvn -v 2>/dev/null | head -1",
+  "lsp": null,
+  "templates": [
+    {"id": "gradle", "remove": true}
+  ]
+}

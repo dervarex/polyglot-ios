@@ -1,0 +1,7 @@
+{
+  "id": "jdk", "name": "Java Development Kit", "kind": "component",
+  "description": "OpenJDK 25 (Debian)",
+  "size": "≈ 300 MB",
+  "check": "javac -version 2>&1 | grep -q '^javac 25'",
+  "version": "java -version 2>&1 | head -1"
+}

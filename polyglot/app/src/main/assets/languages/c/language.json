@@ -1,0 +1,35 @@
+{
+  "id": "c",
+  "name": "C",
+  "description": "GCC (C17), make, CMake, gdb. Language server: clangd.",
+  "badge": "C", "color": "#A8B9CC",
+  "extensions": ["c", "h"],
+  "fileNames": ["Makefile", "makefile", "GNUmakefile"],
+  "grammar": "c",
+  "comment": "//",
+  "requires": ["build"],
+  "size": "≈ 400 MB (with build tools)",
+  "check": "command -v gcc && command -v clangd && command -v cmake && command -v gdb",
+  "version": "gcc --version | head -1; cmake --version | head -1; clangd --version | head -1",
+  "runFile": "gcc -std=c17 -Wall -Wextra -g -o \"$OUT/main\" \"$FILE\" -lm && \"$OUT/main\"",
+  "templates": [
+    {"id": "file", "name": "Single file", "description": "One file, compiled with gcc", "dir": "templates/file", "open": "main.c", "expect": "Hello from C"},
+    {"id": "make", "name": "Make project", "description": "src/, include/, tests, Makefile", "dir": "templates/make", "open": "src/main.c",
+     "build": "make", "run": "make -s && ./build/{{name}}", "test": "make -s test", "detect": ["Makefile"], "expect": "Hello, world"},
+    {"id": "cmake", "name": "CMake project", "description": "CMakeLists.txt, src/, CTest tests", "dir": "templates/cmake", "open": "src/main.c",
+     "build": "cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON >/dev/null && cmake --build build",
+     "run": "cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON >/dev/null && cmake --build build && ./build/{{name}}",
+     "test": "cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON >/dev/null && cmake --build build && ctest --test-dir build --output-on-failure",
+     "detect": ["CMakeLists.txt"], "expect": "Hello, world"}
+  ],
+  "errors": ["gcc"],
+  "packages": {
+    "add": "apt-get install -y \"$PKG\"",
+    "remove": "apt-get remove -y \"$PKG\"",
+    "list": "apt list --installed 2>/dev/null | grep -- -dev/",
+    "hint": "Debian library package, e.g. libcurl4-openssl-dev",
+    "search": "https://packages.debian.org/search?suite=trixie&keywords={}"
+  },
+  "lsp": {"command": "clangd --background-index=false --header-insertion=never", "languageId": "c", "check": "command -v clangd"},
+  "selftest": {"errorFile": "samples/error.c", "errorLine": 4, "completionFile": "samples/completion.c", "completionLine": 4, "completionColumn": 9, "completionExpect": "printf"}
+}

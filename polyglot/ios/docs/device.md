@@ -1,0 +1,76 @@
+# Running on an iPad
+
+Tested setup (lxl test app, 2026-12-24): iPad15,7 (A16), iOS 27.2.1, LiveContainer, StikDebug with its
+`universal.js` script. The Polyglot app itself has not been run on that iPad yet (2026-12-25).
+
+## Install and launch
+
+1. Get `Polyglot.ipa` from the latest `polyglot-ios-app` workflow run in the public mirror `dervarex/polyglot-ios` (artifact `Polyglot-ipa`). It is
+   unsigned (ad-hoc), with the `get-task-allow` entitlement.
+2. Install it in **LiveContainer** (it signs the app again).
+3. Launch it **with JIT** through StikDebug, script **`universal.js`**. In LiveContainer that is the app's
+   "Run with JIT" setting, with StikDebug as the JIT enabler. The exact menu names depend on the
+   LiveContainer/StikDebug versions; follow what they show.
+4. First start: *Download and Set Up*. Debian trixie-slim arm64 (about 30 MB) comes from Docker Hub and is
+   set up. Then install languages from *Languages* (⌘⇧L). Each one is an apt/npm/rustup install inside Debian,
+   so it takes a while and needs the network.
+
+Without JIT the app shows the *JIT is needed* screen, with the reason from `pg_jit_prepare`. *Check Again*
+retries after StikDebug has attached.
+
+## Why the debugger: executable memory on iOS 26+ (TXM)
+
+iOS lets an app run only code that is signed, or code in memory the system made executable for it. On iOS
+26+ the Trusted Execution Monitor (TXM) decides that. A third-party app without Apple's JIT entitlement gets
+executable memory only through an attached debugger. StikDebug's `universal.js` prepares a region when the app
+asks with `brk #0xf00d` (x16 = 1, x0 = address or 0, x1 = size).
+
+lxl needs executable memory for every Linux program: the program's code is copied and patched (system-call
+instructions rewritten), so it is no longer the signed file. In TXM mode (`code_set_txm(1)`):
+- The span of each Linux library is reserved as ordinary memory. Its code segments and stub pools are mapped
+  read+exec and prepared by the debugger (`code_txm_region`). Code is written through a `vm_remap` alias.
+- Data never goes into a prepared region (mapping over one fails with EPERM).
+- Regions are never given back by iOS, so lxl keeps a library's span when a program ends and reuses it for the
+  next load of the same file. Repeated runs need no new regions (rustc: 0.4 s per compile after the first).
+- Code above 64 GB does not run even when prepared. lxl keeps code low.
+- Faults of Linux threads go to lxl's own Mach exception port per thread (`linux-layer/src/mach.c`). A fault
+  that reached the debugger stalled the app for ~134 s and the debugger detached.
+- Guest `brk` instructions become `udf`, because `universal.js` loops forever on a brk it does not know.
+
+Details and measurements: `knowledge/apple/ios-jit.md`. Older iOS, or a debugger without the script, uses mode
+2 (write, then `mprotect` to read+exec). The simulator always uses mode 2.
+
+**Crash safety:** the probe (`pg_jit_prepare(allow_probe=1)`) issues a `brk #0xf00d`. Without the script
+attached that brk ends the app. The app sets `jitProbeRunning` in UserDefaults before the probe and clears it
+after. If it is still set at the next start, the probe is skipped and the user sees why. *Check Again* tries
+anyway.
+
+## Memory and performance (lxl test app, same iPad)
+
+| What | Measured |
+|---|---|
+| rustc `--emit=obj` hello world | 0.4 s once its code memory exists (first run waits ~0.4 s for 165 MB of regions) |
+| `rustc main.rs -o main` (with linking) | 0.71 s first, 0.56 s after |
+| `cargo build` (path dep, build script, test) | 3.86 s (0.59 s preparing 177 MB code memory); `cargo test` 0.81 s |
+| cargo fetching a crate from crates.io | 3.19 s download + build + run |
+| Footprint after a full test run | 437 MB without cargo, 823 MB with cargo, of ~3 GB |
+
+Kept code regions stay resident (≈ 350 MB after rustc). If the app is killed for memory, that is the first
+place to look (the LxlTest app reports `phys_footprint` after its steps).
+
+## What the user sees
+
+| Screen | Notes |
+|---|---|
+| Setup | JIT state, Debian download with progress, errors with *Share Log* |
+| Sidebar | Projects (context menu: rename, delete), the open project's file tree (new file/folder, rename, copy path, delete), *+* to create or clone |
+| Editor | Tabs (glass capsules), Runestone with tree-sitter highlighting, line numbers, completions (⌃Space, ↑↓, Tab/Return), hover info (⌥⌘I), go to definition (⌃⌘J), format (⌥⇧F), problems inline and in a glass banner for the cursor line |
+| Bottom panel | Terminals (run output and shells; tabs with exit badges) and Problems. Drag the handle to resize, ⌘J to toggle |
+| Languages | Grid of cards; unsupported languages grayed out with the reason; install/uninstall; install log |
+| Git | init (with the language's .gitignore), changes, commit all, remote, pull/push, token sign-in, identity, history |
+| Settings | Font size, indent width, wrap, invisibles, suggestions, autosave; JIT mode; lxl log; *Remove Debian* |
+
+Hardware keyboard: the menu bar (hold ⌘) lists every command. Main ones: ⌘R run, ⌘B build, ⌘U test, ⌘⇧K check,
+⌘. stop, ⌘S save, ⌘⇧N new project, ⌘/ comment, ⌘] ⌘[ indent, ⌥↑ ⌥↓ move line, ⌘⇧D duplicate line, ⌘L go to
+line, ⌃⌘T new terminal, ⌘⇧P problems, ⌥⌘G Git, ⌘⇧L languages, ⌘, settings. Pointer: hover highlights on
+rows and tabs, context menus on right click.

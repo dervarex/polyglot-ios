@@ -1,0 +1,42 @@
+# Polyglot for iPad: unsigned IPA + simulator screenshots on a macOS runner (polyglot/ios/app, docs: polyglot/ios/docs/build.md).
+name: polyglot-ios-app
+on:
+  # macOS minutes count 10x and the account's included usage ran out on 2026-12-25 because every push started
+  # these: run them by hand only (gh api -X POST .../actions/workflows/polyglot-ios-app.yml/dispatches -f ref=<branch>)
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  app:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            polyglot/ios
+            polyglot/app/src/main/assets/languages
+      - uses: actions/cache@v4
+        with:
+          path: |
+            polyglot/ios/app/build/spm
+            polyglot/ios/app/build/lxl-iphoneos/capstone
+            polyglot/ios/app/build/lxl-iphonesimulator/capstone
+            polyglot/ios/app/build/venv
+          key: polyglot-ios-app-${{ hashFiles('polyglot/ios/app/project.yml', 'polyglot/ios/linux-layer/ci/capstone.sh') }}
+      - name: Build IPA, take screenshots
+        run: polyglot/ios/app/ci.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Polyglot-ipa
+          path: polyglot/ios/app/out/Polyglot.ipa
+          if-no-files-found: ignore
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: polyglot-ios-app-out
+          path: |
+            polyglot/ios/app/out/
+            !polyglot/ios/app/out/Polyglot.ipa

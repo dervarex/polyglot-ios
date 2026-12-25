@@ -1,0 +1,18 @@
+{
+  "description": "GNU Bash; Check is bash -n. No ShellCheck (a fixed-address program, which lxl cannot load) and no language server (bash-language-server needs WebAssembly, which Node.js lacks without its JIT, --jitless on iPad).",
+  "requires": [],
+  "size": "≈ 10 MB",
+  "install": "ios/install.sh",
+  "check": "command -v bash",
+  "lsp": null,
+  "templates": [
+    {
+      "id": "file",
+      "check": "bash -n \"$FILE\""
+    },
+    {
+      "id": "project",
+      "check": "for f in main.sh lib/*.sh tests/*.sh; do bash -n \"$f\" || exit 1; done"
+    }
+  ]
+}

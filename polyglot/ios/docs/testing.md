@@ -1,0 +1,132 @@
+# Testing
+
+Testing goes from fast and narrow to slow and broad. Start at the top, and only move down when the step above
+passes:
+
+| Level | Where | Time | Use it for |
+|---|---|---|---|
+| A small C program per system call | local, lxl under qemu | seconds | every new or changed system call (`test/*.c`) |
+| `lxl-session` | local, qemu | 1–5 min | the app API: sessions, terminals, ^C, window size |
+| A single Debian program | local, qemu | seconds to minutes | "does X start at all" (`clang --version`) |
+| `polyglot-ios-e2e` | GitHub macos-26 | 10–60 min | every language installed and its templates built/run/tested, on real arm64 |
+| `polyglot-ios-app` | GitHub macos-26 | ~15 min | the app compiles; screenshots in the simulator (demo mode) |
+| LxlTest / Polyglot on the iPad | the owner's iPad | — | TXM code memory, real-device timing and memory |
+
+Lessons from earlier rounds (the cargo work took 4–5 hours, mostly waiting):
+- Keep slow runs (qemu sessions, Mac CI) **in the background** and write the next part meanwhile. Never sit
+  in a sleep loop.
+- Test a new system call with a **small C program**, not with apt or a whole bash session. Under qemu, apt
+  takes minutes, and a failure is buried in its output.
+- Send heavy end-to-end runs to the **Mac runners**. They are real arm64 with no emulation, so the programs
+  run fast (the setup takes a few minutes).
+- But keep every Mac step **short-limited**: Mac minutes count 10x in this private repo. On 2026-12-25 two e2e
+  runs hung (22 and 100 min) and used up the account's Actions minutes; after that GitHub refused to start
+  any job ("spending limit needs to be increased"). The job limit is now 90 min, a setup try 1 min, and a hang
+  prints where it hangs (below), so one round is enough to see it.
+
+## lxl's test programs (`linux-layer/test/`)
+
+| Program | Checks |
+|---|---|
+| `hello.c` | files, directories, memory, time |
+| `threads.c` | pthreads, mutex, condvar, TLS, join |
+| `crash.c` | a crashing program ends, lxl does not |
+| `spawn.c` | posix_spawn with a pipe, fork+exec, vfork, a missing program, `#!` scripts, a dash pipeline |
+| `forkstress.c` | threads forking + exec'ing at once while others start/join threads (cargo's pattern) |
+| `net.c` | TCP/UDP on 127.0.0.1, sockopts, sendmsg/recvmsg, names via lxl's DNS (`--strict` on CI) |
+| `alarm.c` | setitimer/alarm, SIGALRM handler, interval timer, default action (exit 142) |
+| `execsig.c` | execve resets caught handlers, keeps ignored ones |
+| `sleepabs.c` | clock_nanosleep TIMER_ABSTIME (python's `time.sleep`), EINTR on a signal |
+| `epollet.c` | edge-triggered epoll with the reader on another thread (tokio): data after the read must wake the waiting thread (rustup's downloads stalled without it) |
+| `forkepoll.c` | fork while another thread waits in epoll_wait (tokio's idle threads while cargo/rustup run rustc or cc): the fork must not wait for that thread, and the event it gets while the child runs must survive lxl putting the parent's memory back |
+| `x18.c` | instructions that name x18 (Apple's platform register, moved to a slot by lxl): 18 also in a non-register field (`ror w18, w18, #0x12`, `add x18, x18, #18`, `madd` with x18 as accumulator), `br x18` as a jump table with x16 live and to another function, `mrs x18, tpidr_el0` / `msr tpidr_el0, x18`. Each of these broke cargo or rustc 1.101 (2026-12-25) |
+| `misc.c` | small calls programs make at start: getcpu (HotSpot), mincore (apt), sync_file_range (dpkg), xattrs answered "not supported" (coreutils `install`) |
+| `ttyraw.c` | raw terminal mode, select, 1-byte reads (readline's way) |
+| `session.c` | → `lxl-session`, the app API (below) |
+| `abi_check.c` | compile-only: every Linux number in `src/linux_abi.h` matches the real headers |
+| `cargo-test/`, `cargo-net/` | cargo packages for macOS CI (offline build/run/test; a crate from crates.io) |
+
+Local run (x86_64 cloud session; ROOT is a Debian arm64 root, e.g. made by `ci/fetch.py` or unpacked from the
+Docker image):
+```sh
+aarch64-linux-gnu-gcc -O1 -fPIE -pie -o ROOT/root/alarm test/alarm.c
+qemu-aarch64 -L /usr/aarch64-linux-gnu build-linux/lxl --root ROOT --timeout 60 -- /root/alarm
+qemu-aarch64 -L /usr/aarch64-linux-gnu build-linux/lxl --root ROOT --trace -- /root/alarm 2>trace.txt   # every system call
+```
+On macOS CI, `ci/macos.sh` builds the same programs with zig cc and runs them, printing `RESULT` lines.
+
+## The app API: `lxl-session`
+
+`build.sh` builds `lxl-session` from `test/session.c` with lxl linked in, as the app links it:
+```sh
+qemu-aarch64 -L /usr/aarch64-linux-gnu build-linux/lxl-session ROOT tty         # the full terminal test
+TYPE_DELAY=25 qemu-aarch64 ... build-linux/lxl-session ROOT type $'\003' /bin/sh /root/x.sh   # type into one program
+```
+`tty` opens a session and runs programs side by side. It then starts an interactive bash on a tty and checks:
+the prompt; typed commands; `stty size`; python receiving ^C as KeyboardInterrupt; erase in a canonical read;
+^C stopping `sleep`; `exit 7`. A failed check prints the screen at that moment. ROOT needs bash, python3 and
+`/opt/polyglot/ios/bashrc`.
+
+Pitfall (cost a round): wait for output that the *program* prints, never for a word in the typed command.
+The terminal echoes the command line, so a match can come from the echo before the program has started.
+
+## End to end: `e2e/` (Mac CI)
+
+`e2e/e2e.py` does what the app does, without the app:
+1. Download Debian (same image).
+2. Copy the guest files and run `guest/setup.sh`.
+3. Install every supported language with the merged recipe, through the `lxl` command.
+4. Build, run and test each template (comparing `expect`), run the error sample, and start the language
+   server (initialize must be answered).
+
+`e2e/ci.sh` builds lxl and the guest helpers and creates a **case-sensitive** APFS volume (iOS file systems
+are case-sensitive, and Debian has files differing only in case). It then runs e2e.py with `--logs out/logs`.
+
+- Workflow `polyglot-ios-e2e`, manual input `only: rust,python` for a subset.
+- Artifact `ios-e2e`: `results.txt` (RESULT lines), `e2e.txt` (all output), `logs/NNN-<step>.txt` (each step's
+  full output). A crashing step also shows "lxl lines:", lxl's own messages from that step.
+- A failed `dpkg` step is retried once with `dpkg --configure -a && apt-get -y -f install`.
+- Step limits are for the Mac: an install 25 min, a build/run/test 20 min, setup 1 min. Under qemu set
+  `E2E_TIME_FACTOR=10`, but then an install may take 4 hours before its dump: longer than a background job
+  in a Claude session (2 hours), which is then killed without any output from the hanging step. When a qemu
+  step hangs, run that step alone with a short `--timeout` instead (`Lxl.argv` in `e2e.py` shows how the
+  command line is built; an install is `cd /opt/polyglot/languages/<id> && . lib.sh; . ios-lib.sh; . ./install.sh`).
+- Every step runs with lxl's own `--timeout` (the step's limit minus 20 s). When it runs out, lxl first prints
+  every Linux process and what each thread waits in (`lxl: process 1002 (parent 1001): /usr/bin/dpkg-divert`,
+  `thread 1002: system call, last call wait4(260) ...`), so a hang shows up in the step's log.
+- `setup.sh` gets 3 tries of a minute (the third with `--trace`), as in the app. If all fail, the run stops:
+  every install needs it (without its `dpkg-deb` replacement, apt hangs at the first package).
+- One broken language can leave dpkg in a bad state for the next ones, so read the *first* FAIL.
+
+### Open: setup.sh hung on macOS (2026-12-24/25)
+
+Two Mac runs in a row (commits ac82c10, d081afb) hung in `setup.sh` with no output at all; the two runs before
+(715a8c1, e4e862e) passed it in 0.3 s. Under qemu it passed 20 of 20 times (4 s each, `--timeout` dump never
+needed). What the logs show: apt afterwards did not install recommends and found its DNS, so setup got past
+writing `/etc/resolv.conf` and `99polyglot`; it never printed dpkg-divert's "diverting ... is dangerous"
+warning. So it hung in one of: the `w` of the systemd pin (a here-document into `cat`), the pipeline
+`dpkg-divert --list ... | grep -q distrib`, or `dpkg-divert --add` before its warning. lxl's changes between
+the passing and the hanging runs were only sync_file_range, mincore and TIMER_ABSTIME, none of which these
+programs use, so it is most likely a timing race in lxl's process handling (fork, pipes, wait) that real
+cores hit more often than qemu. The next Mac run prints the thread dump; the app retries setup and writes the
+same dump into Settings → lxl log (`pg_dump`, `lxl_dump`) if a try runs out.
+
+## The app: screenshots in demo mode
+
+`app/ci.sh` installs the simulator build and launches it as `-demo -screen <name>` in light and dark mode. It
+saves PNGs to `out/shots/` (artifact `polyglot-ios-app-out`). Screens: `run`, `terminal`, `problems`,
+`languages`, `new`, `git`, `settings`. Demo mode does not run lxl. To test lxl in the simulator, launch
+without `-demo` (lxl uses mprotect mode there). That has not been tried yet.
+
+## LxlTest (kept for experiments)
+
+`linux-layer/app/` is a small Objective-C app that runs `app/tests.c` on launch and shows a copyable report,
+including memory footprint. It carries a Debian root with rustc as `rootfs.tar.gz`. It is built by `ci/ios.sh`
+in `polyglot-linux-layer.yml` (artifact `LxlTest-ipa`). Each step is recorded before it starts, so a step that
+killed the app is reported at the next launch (Reset tries it again). `build/lxl-tests BUNDLE DOCS` runs the
+same sequence on the command line.
+
+To try something new on the device (a JVM, see [jvm.md](jvm.md)), add a step to `app/tests.c`. Put what it
+needs into the root via `ci/fetch.py` / `ci/pack-rootfs.py`, push, start `polyglot-linux-layer.yml` by hand
+and install the IPA from the run.
+`LXL_FAKE_TXM=1` imitates the debugger's code memory (memfd mapped twice) on Linux and macOS.

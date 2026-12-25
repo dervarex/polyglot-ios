@@ -1,0 +1,7 @@
+out/
+output/
+build/
+build-*/
+*.xcodeproj/
+DerivedData/
+__pycache__/

@@ -1,0 +1,74 @@
+{
+  "id": "typescript",
+  "name": "TypeScript",
+  "description": "TypeScript 7 (native compiler: type errors before running) + tsx runner on Node.js. Language server: TypeScript's own (tsc --lsp).",
+  "badge": "TS",
+  "color": "#3178C6",
+  "extensions": [
+    "ts",
+    "mts",
+    "cts",
+    "tsx"
+  ],
+  "fileNames": [
+    "tsconfig.json"
+  ],
+  "grammar": "typescript",
+  "comment": "//",
+  "requires": [
+    "node"
+  ],
+  "size": "≈ 180 MB",
+  "check": "command -v tsc && command -v tsx && test -d /usr/local/lib/node_modules/@types/node",
+  "version": "tsc --version; node --version | sed 's/^/node /'",
+  "runFile": "tsc --noEmit --pretty false --strict --target es2022 --module nodenext --moduleResolution nodenext --skipLibCheck --typeRoots /usr/local/lib/node_modules/@types --types node \"$FILE\" && tsx \"$FILE\"",
+  "templates": [
+    {
+      "id": "file",
+      "name": "Single file",
+      "description": "One file: type-checked with tsc, run with tsx",
+      "dir": "templates/file",
+      "open": "main.ts",
+      "expect": "Hello from TypeScript"
+    },
+    {
+      "id": "project",
+      "name": "npm project",
+      "description": "tsconfig, src/ compiled to dist/, node:test tests, npm packages",
+      "dir": "templates/project",
+      "open": "src/index.ts",
+      "build": "[ -d node_modules ] || npm install --no-audit --no-fund; npx tsc --pretty false",
+      "run": "[ -d node_modules ] || npm install --no-audit --no-fund; npx tsc --pretty false && node dist/src/index.js",
+      "test": "[ -d node_modules ] || npm install --no-audit --no-fund; npx tsc --pretty false && node --test dist/test/",
+      "check": "[ -d node_modules ] || npm install --no-audit --no-fund; npx tsc --noEmit --pretty false",
+      "detect": [
+        "tsconfig.json"
+      ],
+      "expect": "Hello, world"
+    }
+  ],
+  "errors": [
+    "tsc",
+    "node"
+  ],
+  "packages": {
+    "add": "if [ -f package.json ]; then npm install --no-audit --no-fund \"$PKG\"; else npm install -g --no-audit --no-fund \"$PKG\"; fi",
+    "remove": "if [ -f package.json ]; then npm uninstall \"$PKG\"; else npm uninstall -g \"$PKG\"; fi",
+    "list": "if [ -f package.json ]; then npm ls --depth=0; else npm ls -g --depth=0; fi",
+    "hint": "npm package, e.g. zod (types: @types/...)",
+    "search": "https://www.npmjs.com/search?q={}"
+  },
+  "lsp": {
+    "command": "tsc --lsp --stdio",
+    "languageId": "typescript",
+    "check": "tsc --version | grep -q 'Version [7-9]'"
+  },
+  "selftest": {
+    "errorFile": "samples/error.ts",
+    "errorLine": 3,
+    "completionFile": "samples/completion.ts",
+    "completionLine": 2,
+    "completionColumn": 8,
+    "completionExpect": "toUpperCase"
+  }
+}

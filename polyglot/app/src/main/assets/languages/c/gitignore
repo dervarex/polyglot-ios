@@ -1,0 +1,15 @@
+# C
+build/
+*.o
+*.obj
+*.a
+*.so
+*.so.*
+*.d
+*.out
+*.exe
+a.out
+compile_commands.json
+.cache/
+CMakeCache.txt
+CMakeFiles/

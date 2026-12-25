@@ -1,0 +1,32 @@
+{
+  "id": "rust",
+  "name": "Rust",
+  "description": "Rust stable via rustup: cargo, clippy, rustfmt. Language server: rust-analyzer.",
+  "badge": "Rs", "color": "#DEA584",
+  "extensions": ["rs"],
+  "fileNames": ["Cargo.toml", "Cargo.lock"],
+  "grammar": "rust",
+  "comment": "//",
+  "requires": ["build"],
+  "size": "≈ 700 MB",
+  "check": "command -v cargo && command -v rustc && command -v rust-analyzer && rust-analyzer --version",
+  "version": "rustc --version; cargo --version; rust-analyzer --version",
+  "runFile": "rustc --edition 2024 -g -o \"$OUT/main\" \"$FILE\" && \"$OUT/main\"",
+  "templates": [
+    {"id": "file", "name": "Single file", "description": "main.rs (with a tiny Cargo.toml, so crates can be added)", "dir": "templates/file", "open": "main.rs",
+     "build": "cargo build", "run": "cargo run -q", "check": "cargo clippy -q", "expect": "Hello from Rust"},
+    {"id": "cargo", "name": "Cargo project", "description": "Binary + library with unit tests, clippy, rustfmt", "dir": "templates/cargo", "open": "src/main.rs",
+     "build": "cargo build", "run": "cargo run", "test": "cargo test", "check": "cargo clippy", "detect": ["Cargo.toml"], "expect": "Hello, world"}
+  ],
+  "errors": ["rust"],
+  "packages": {
+    "add": "cargo add \"$PKG\"", "remove": "cargo remove \"$PKG\"", "list": "cargo tree --depth 1",
+    "hint": "crate, e.g. rand or serde --features derive",
+    "search": "https://crates.io/search?q={}"
+  },
+  "lsp": {"command": "rust-analyzer", "languageId": "rust", "check": "rust-analyzer --version",
+    "initializationOptions": {"checkOnSave": true, "cargo": {"buildScripts": {"enable": true}}, "procMacro": {"enable": true}}},
+  "format": "rustfmt --edition 2024 \"$FILE\"",
+  "selftest": {"errorFile": "samples/error.rs", "errorLine": 3, "errorCommand": "cargo build",
+    "completionFile": "samples/completion.rs", "completionLine": 3, "completionColumn": 9, "completionExpect": "push"}
+}

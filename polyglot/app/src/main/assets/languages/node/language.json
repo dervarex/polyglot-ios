@@ -1,0 +1,7 @@
+{
+  "id": "node", "name": "Node.js", "kind": "component",
+  "description": "Node.js + npm (Debian)",
+  "size": "≈ 120 MB",
+  "check": "command -v node && command -v npm",
+  "version": "node --version"
+}

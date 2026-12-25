@@ -1,0 +1,7 @@
+{
+  "id": "build", "name": "C/C++ build tools", "kind": "component",
+  "description": "gcc, g++, make, pkg-config (needed to link Rust, Nim, Haskell, native packages...)",
+  "size": "≈ 250 MB",
+  "check": "command -v gcc && command -v g++ && command -v make",
+  "version": "gcc --version | head -1"
+}

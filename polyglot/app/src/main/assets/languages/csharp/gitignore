@@ -1,0 +1,8 @@
+# C# / .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
+TestResults/
+*.nupkg

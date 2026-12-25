@@ -1,0 +1,86 @@
+{
+  "id": "python",
+  "name": "Python",
+  "description": "Python 3 with pip and venv. Language server: python-lsp-server (pyflakes, jedi).",
+  "badge": "Py",
+  "color": "#3776AB",
+  "extensions": [
+    "py",
+    "pyw",
+    "pyi"
+  ],
+  "fileNames": [
+    "requirements.txt",
+    "pyproject.toml"
+  ],
+  "grammar": "python",
+  "comment": "#",
+  "size": "≈ 150 MB",
+  "check": "command -v python3 && python3 -m venv --help >/dev/null && command -v pg-venv",
+  "version": "python3 --version; pip3 --version | cut -d' ' -f1-2",
+  "runFile": "python3 -u \"$FILE\"",
+  "templates": [
+    {
+      "id": "file",
+      "name": "Single file",
+      "description": "One script, run with python3",
+      "dir": "templates/file",
+      "open": "main.py",
+      "expect": "Hello from Python"
+    },
+    {
+      "id": "project",
+      "name": "Project (venv)",
+      "description": "main.py + module + unittest tests, packages in requirements.txt (own virtual environment)",
+      "dir": "templates/project",
+      "open": "main.py",
+      "build": "pg-venv",
+      "run": "pg-venv && .venv/bin/python -u main.py",
+      "test": "pg-venv && .venv/bin/python -m unittest discover -s tests -v",
+      "check": "python3 -m pyflakes $(find . -name '*.py' -not -path './.venv/*')",
+      "detect": [
+        "requirements.txt"
+      ],
+      "expect": "Hello, world"
+    }
+  ],
+  "errors": [
+    "python"
+  ],
+  "packages": {
+    "add": "if [ -f requirements.txt ]; then pg-venv && .venv/bin/pip install \"$PKG\" && grep -qxF \"$PKG\" requirements.txt || echo \"$PKG\" >> requirements.txt; else pip3 install --break-system-packages \"$PKG\"; fi",
+    "remove": "if [ -f requirements.txt ]; then .venv/bin/pip uninstall -y \"$PKG\" && sed -i \"/^$PKG\\([<>=~! ].*\\)\\?$/d\" requirements.txt; else pip3 uninstall -y --break-system-packages \"$PKG\"; fi",
+    "list": "if [ -d .venv ]; then .venv/bin/pip list; else pip3 list; fi",
+    "hint": "PyPI package, e.g. requests",
+    "search": "https://pypi.org/search/?q={}"
+  },
+  "lsp": {
+    "command": "if [ -d .venv ]; then export VIRTUAL_ENV=$PWD/.venv; fi; exec pylsp",
+    "languageId": "python",
+    "check": "command -v pylsp",
+    "settings": {
+      "pylsp": {
+        "plugins": {
+          "pycodestyle": {
+            "enabled": false
+          },
+          "mccabe": {
+            "enabled": false
+          },
+          "pyflakes": {
+            "enabled": true
+          }
+        }
+      }
+    }
+  },
+  "format": "python3 -m black -q \"$FILE\" 2>/dev/null || python3 -m autopep8 -i \"$FILE\"",
+  "selftest": {
+    "errorFile": "samples/error.py",
+    "errorLine": 3,
+    "completionFile": "samples/completion.py",
+    "completionLine": 2,
+    "completionColumn": 6,
+    "completionExpect": "path"
+  }
+}

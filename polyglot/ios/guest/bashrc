@@ -1,0 +1,9 @@
+# Polyglot for iOS: the terminal's bash (bash --rcfile /opt/polyglot/ios/bashrc -i).
+# A login shell's settings (PATH of rustup etc. from /etc/profile.d), the usual bashrc files, then: no job control.
+# With job control bash makes each new command wait on a pipe until bash has set up its process group; lxl runs
+# a forked child before its parent goes on (they share memory), so both would wait for ever.
+# `set +m` here is not enough: bash reads startup files with job control off and turns it back on afterwards
+# (only $- forgets the m). PROMPT_COMMAND runs after that, before every prompt.
+[ -f /etc/profile ] && . /etc/profile
+[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"
+PROMPT_COMMAND="set +m${PROMPT_COMMAND:+; $PROMPT_COMMAND}"

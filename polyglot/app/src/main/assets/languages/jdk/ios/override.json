@@ -1,0 +1,6 @@
+{
+  "description": "OpenJDK 25 (Debian) with the Zero VM, an interpreter: the iPad allows no JIT. Works, slowly.",
+  "install": "ios/install.sh",
+  "check": "javac -version 2>&1 | grep -q '^javac 25' && java -version 2>&1 | grep -q 'Zero VM'",
+  "uninstall": "ios/uninstall.sh"
+}

@@ -1,0 +1,34 @@
+# Polyglot iOS test version: Linux arm64 programs through lxl (polyglot/ios/linux-layer) on a macOS arm64 runner.
+name: polyglot-linux-layer
+on:
+  # macOS minutes count 10x and the account's included usage ran out on 2026-12-25 because every push started
+  # these: run them by hand only (gh api -X POST .../actions/workflows/polyglot-linux-layer.yml/dispatches -f ref=<branch>)
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: polyglot/ios/linux-layer
+      - uses: actions/cache@v4
+        with:
+          path: polyglot/ios/linux-layer/rootfs
+          key: lxl-rootfs-${{ hashFiles('polyglot/ios/linux-layer/ci/fetch.py') }}
+      - name: Build, probe, run Linux programs
+        run: polyglot/ios/linux-layer/ci/macos.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lxl-results
+          path: polyglot/ios/linux-layer/out/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: LxlTest-ipa
+          path: polyglot/ios/linux-layer/build-ios/LxlTest.ipa
+          if-no-files-found: ignore
+          compression-level: 0

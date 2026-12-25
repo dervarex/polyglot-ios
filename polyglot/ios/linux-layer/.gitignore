@@ -1,0 +1,10 @@
+build*/
+rootfs/
+out/
+venv/
+__pycache__/
+a.out
+build-ios/
+bundle/
+docs/
+output/

@@ -1,0 +1,114 @@
+import Foundation
+
+/// Installs, checks and removes languages inside Debian, like Toolchains.kt: a language's folder is copied to
+/// /opt/polyglot/languages/<id>/ and its install script (the iOS one where override.json names it) runs there as
+/// root with lib.sh and ios-lib.sh loaded.
+final class Toolchains {
+    let linux: LinuxRunner
+    let languages: Languages
+    /// Host folder of /opt/polyglot (inside the root), and where lib.sh / ios-lib.sh come from.
+    let optDir: URL
+    let libSh: URL
+    let iosLibSh: URL
+    private let installLock = AsyncLock()
+
+    init(linux: LinuxRunner, languages: Languages, optDir: URL, libSh: URL, iosLibSh: URL) {
+        self.linux = linux; self.languages = languages; self.optDir = optDir; self.libSh = libSh; self.iosLibSh = iosLibSh
+    }
+
+    /// Installed state of every supported language and component, with one start of bash.
+    func status() async -> [String: Bool] {
+        let script = languages.all.filter { $0.spec.isSupported }.map { l in
+            "if ( \(l.spec.check) ) >/dev/null 2>&1; then echo \"@@ \(l.id) 1\"; else echo \"@@ \(l.id) 0\"; fi"
+        }.joined(separator: "\n")
+        return Toolchains.parseMarks(await linux.exec(script, timeout: 120).output)
+    }
+
+    /// Language servers installed (per language that has one).
+    func lspStatus() async -> [String: Bool] {
+        let script = languages.languages.filter { $0.spec.lsp != nil && $0.spec.isSupported }.map { l in
+            "if ( \(l.spec.lsp!.check) ) >/dev/null 2>&1; then echo \"@@ \(l.id) 1\"; else echo \"@@ \(l.id) 0\"; fi"
+        }.joined(separator: "\n")
+        return Toolchains.parseMarks(await linux.exec(script, timeout: 120).output)
+    }
+
+    static func parseMarks(_ out: String) -> [String: Bool] {
+        var m: [String: Bool] = [:]
+        for line in out.components(separatedBy: "\n") where line.hasPrefix("@@ ") {
+            let p = line.split(separator: " ")
+            if p.count == 3 { m[String(p[1])] = p[2] == "1" }
+        }
+        return m
+    }
+
+    func version(_ id: String) async -> String {
+        guard let v = languages[id]?.spec.version, !v.isEmpty else { return "" }
+        return await linux.exec("\(v) 2>&1 | head -5", timeout: 120).output.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Copies the language folder and the helper scripts into Debian.
+    func sync(_ l: Language) throws {
+        let fm = FileManager.default
+        let dest = optDir.appendingPathComponent("languages/\(l.id)")
+        try? fm.removeItem(at: dest)
+        try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.copyItem(at: l.dir, to: dest)
+        for (src, name) in [(libSh, "lib.sh"), (iosLibSh, "ios-lib.sh")] {
+            let to = optDir.appendingPathComponent(name)
+            try? fm.removeItem(at: to)
+            try fm.copyItem(at: src, to: to)
+        }
+    }
+
+    func script(_ l: Language, _ name: String) -> String {
+        "cd \(Paths.guestLanguages)/\(l.id) && POLYGLOT_LANG=\(l.id) bash -c 'set -euo pipefail; . /opt/polyglot/lib.sh; . /opt/polyglot/ios-lib.sh; . ./\(name)'"
+    }
+
+    /// Installs `id` and what it needs that is missing. true when it checks as installed afterwards.
+    func install(_ id: String, force: Bool = false, onOutput: @escaping (String) -> Void) async -> Bool {
+        await installLock.run(waiting: { onOutput("==> Waiting for the other install to finish\n") }) {
+            var state = await status()
+            for l in languages.withDependencies(id) {
+                if state[l.id] == true && !(force && l.id == id) { continue }
+                guard l.spec.isSupported else { onOutput("==> \(l.name) is not available on iPad\n"); return false }
+                onOutput("==> Installing \(l.name)\n")
+                do { try sync(l) } catch { onOutput("==> \(l.name): \(error.localizedDescription)\n"); return false }
+                let r = await linux.exec(script(l, l.spec.installScript), cwd: "\(Paths.guestLanguages)/\(l.id)", env: [:], timeout: nil, onOutput: onOutput)
+                if !r.ok { onOutput("==> \(l.name): install script failed (exit \(r.code))\n"); return false }
+                if !(await linux.exec(l.spec.check, timeout: 120).ok) {
+                    onOutput("==> \(l.name): installed, but its check still fails: \(l.spec.check)\n"); return false
+                }
+                onOutput("==> \(l.name) ready\n")
+                state = await status()
+            }
+            return true
+        }
+    }
+
+    func uninstall(_ id: String, onOutput: @escaping (String) -> Void) async -> Bool {
+        guard let l = languages[id] else { return false }
+        return await installLock.run(waiting: {}) {
+            do { try sync(l) } catch { return false }
+            guard FileManager.default.fileExists(atPath: l.file(l.spec.uninstallScript).path) else { return false }
+            return await linux.exec(script(l, l.spec.uninstallScript), cwd: "\(Paths.guestLanguages)/\(l.id)", env: [:], timeout: nil, onOutput: onOutput).ok
+        }
+    }
+}
+
+/// One at a time (installs share apt and /usr/local).
+actor AsyncLock {
+    private var busy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func run<T>(waiting: () -> Void, _ body: () async -> T) async -> T {
+        if busy {
+            waiting()
+            await withCheckedContinuation { waiters.append($0) }
+        }
+        busy = true
+        defer {
+            if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() }
+        }
+        return await body()
+    }
+}

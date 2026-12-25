@@ -1,0 +1,11 @@
+{
+  "description": "TypeScript 5 (tsc type-checks and compiles, node runs the result). Language server: typescript-language-server.",
+  "install": "ios/install.sh",
+  "check": "command -v tsc && command -v typescript-language-server && test -d /usr/local/lib/node_modules/@types/node",
+  "runFile": "tsc --pretty false --strict --target es2022 --module nodenext --moduleResolution nodenext --skipLibCheck --typeRoots /usr/local/lib/node_modules/@types --types node --outDir \"$OUT/js\" \"$FILE\" && node \"$OUT/js/$(basename \"${FILE%.*}\").js\"",
+  "lsp": {"command": "typescript-language-server --stdio", "languageId": "typescript", "check": "command -v typescript-language-server"},
+  "templates": [
+    {"id": "file", "description": "One file: type-checked and compiled with tsc, run with node"},
+    {"id": "project", "overlay": "ios/templates/project"}
+  ]
+}

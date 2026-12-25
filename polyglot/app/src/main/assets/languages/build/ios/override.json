@@ -1,0 +1,7 @@
+{
+  "description": "clang, clang++, make, pkg-config: cc, gcc, c++ and g++ are clang here (Debian's gcc is a fixed-address program, which lxl cannot load). Rust links with it.",
+  "install": "ios/install.sh",
+  "check": "command -v clang && command -v gcc && command -v g++ && command -v make && gcc --version | grep -q clang",
+  "version": "clang --version | head -1",
+  "uninstall": "ios/uninstall.sh"
+}

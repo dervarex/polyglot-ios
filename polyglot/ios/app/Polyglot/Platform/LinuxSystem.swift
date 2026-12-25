@@ -1,0 +1,344 @@
+import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
+
+/// Debian arm64 inside the app, run by lxl (linux-layer/): the root folder, the download that makes it, and the
+/// ways to run programs in it (a script, a terminal, a language server).
+final class LinuxSystem: LinuxRunner {
+    static let image = "library/debian", tag = "trixie-slim"
+
+    let root: URL            // Library/Application Support/Linux/rootfs
+    let projectsDir: URL     // Documents/Projects (in the Files app), /root/projects inside
+    let resources: URL       // the app bundle's resources: languages/, guest/, guest-bin/
+    private let fm = FileManager.default
+    private(set) var sessionOpen = false
+    private(set) var jitMode: Int32 = 0
+    private(set) var jitMessage = ""
+
+    init(support: URL, documents: URL, resources: URL) {
+        root = support.appendingPathComponent("Linux/rootfs", isDirectory: true)
+        projectsDir = documents.appendingPathComponent("Projects", isDirectory: true)
+        self.resources = resources
+        try? fm.createDirectory(at: projectsDir, withIntermediateDirectories: true)
+    }
+
+    var extracted: Bool { fm.fileExists(atPath: root.appendingPathComponent(".polyglot-extracted").path) }
+    var setUp: Bool { fm.fileExists(atPath: root.appendingPathComponent(".polyglot-rootfs").path) }
+
+    func hostURL(_ guest: String) -> URL {
+        if guest == Paths.guestProjects || guest.hasPrefix(Paths.guestProjects + "/") {
+            let rest = guest.dropFirst(Paths.guestProjects.count).drop { $0 == "/" }
+            return rest.isEmpty ? projectsDir : projectsDir.appendingPathComponent(String(rest))
+        }
+        return root.appendingPathComponent(String(guest.drop { $0 == "/" }))
+    }
+
+    // ---- executable memory
+
+    /// Asks lxl for a way to run generated code. `probe`: try the debugger's code memory (with StikDebug's
+    /// script missing the app would end here, so the caller marks the attempt and skips it after a crash).
+    @discardableResult
+    func prepareJit(probe: Bool) -> Bool {
+        var msg = [CChar](repeating: 0, count: 256)
+        jitMode = pg_jit_prepare(probe ? 1 : 0, &msg, msg.count)
+        jitMessage = String(cString: msg)
+        return jitMode != 0
+    }
+
+    var debuggerAttached: Bool { pg_debugger_attached() != 0 }
+
+    // ---- the root
+
+    /// Downloads Debian (Docker Hub's trixie-slim for arm64), unpacks it and prepares it for Polyglot.
+    func install(progress: @escaping (String, Double?) -> Void) async throws {
+        if !extracted {
+            progress("Looking up Debian", nil)
+            let layers = try await RegistryClient(image: LinuxSystem.image, tag: LinuxSystem.tag).layers()
+            let partial = root.deletingLastPathComponent().appendingPathComponent("rootfs.partial")
+            try? fm.removeItem(at: partial)
+            try? fm.removeItem(at: root)
+            try fm.createDirectory(at: partial, withIntermediateDirectories: true)
+            for (i, layer) in layers.enumerated() {
+                let file = try await layer.download { done, total in
+                    progress("Downloading Debian (\(ByteCountFormatter.string(fromByteCount: done, countStyle: .file)))", total > 0 ? Double(done) / Double(total) : nil)
+                }
+                progress("Unpacking Debian\(layers.count > 1 ? " (\(i + 1)/\(layers.count))" : "")", nil)
+                try await Task.detached { try LinuxSystem.untar(file, into: partial) }.value
+                try? fm.removeItem(at: file)
+            }
+            try fm.moveItem(at: partial, to: root)
+            fm.createFile(atPath: root.appendingPathComponent(".polyglot-extracted").path, contents: Data())
+        }
+        try copyGuestFiles()
+        try openSession()
+        if !setUp {
+            // It takes a second, and running it again is harmless. On the Mac test machine it hung twice (2026-12-25,
+            // cause not found yet; docs/testing.md): a try that takes a minute is stopped and the next one starts.
+            var r = ExecResult(code: -1, output: "")
+            for attempt in 1...3 {
+                progress(attempt == 1 ? "Setting up Debian" : "Setting up Debian (try \(attempt) of 3)", nil)
+                r = await exec("bash /opt/polyglot/ios/setup.sh", login: false, timeout: 60, onOutput: nil)
+                if r.ok && setUp { break }
+            }
+            guard r.ok, setUp else {
+                throw LinuxError("Setting up Debian failed (exit \(r.code)\(r.timedOut ? ", stopped after a minute" : "")):\n"
+                                 + r.output.suffix(2000))
+            }
+        }
+        progress("Ready", 1)
+    }
+
+    static func untar(_ file: URL, into dir: URL) throws {
+        var st = untar_stats()
+        var err = [CChar](repeating: 0, count: 512)
+        if untar_gz(file.path, dir.path, &st, &err, err.count) != 0 { throw LinuxError("unpacking: " + String(cString: err)) }
+    }
+
+    /// lib.sh, the iOS scripts and helper programs: copied at every start (an app update brings new ones).
+    func copyGuestFiles() throws {
+        let opt = root.appendingPathComponent("opt/polyglot")
+        let ios = opt.appendingPathComponent("ios"), bin = ios.appendingPathComponent("bin")
+        try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+        func put(_ src: URL, _ dst: URL, exec: Bool = false) throws {
+            try? fm.removeItem(at: dst)
+            try fm.copyItem(at: src, to: dst)
+            if exec { try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dst.path) }
+        }
+        let guest = resources.appendingPathComponent("guest"), guestBin = resources.appendingPathComponent("guest-bin")
+        try put(resources.appendingPathComponent("languages/lib.sh"), opt.appendingPathComponent("lib.sh"))
+        try put(guest.appendingPathComponent("ios-lib.sh"), opt.appendingPathComponent("ios-lib.sh"))
+        for f in ["setup.sh", "bashrc"] { try put(guest.appendingPathComponent(f), ios.appendingPathComponent(f)) }
+        for f in ["dpkg-deb", "python-launcher"] { try put(guestBin.appendingPathComponent(f), bin.appendingPathComponent(f), exec: true) }
+    }
+
+    func openSession() throws {
+        if sessionOpen { return }
+        guard jitMode != 0 else { throw LinuxError("No way to run Linux programs: " + jitMessage) }
+        guard pg_session_open(root.path) == 0 else { throw LinuxError("lxl could not open the Linux root (see the log)") }
+        try? fm.createDirectory(at: root.appendingPathComponent("root/projects"), withIntermediateDirectories: true)
+        guard pg_mount(Paths.guestProjects, projectsDir.path) == 0 else { throw LinuxError("lxl could not show the projects folder inside Linux") }
+        sessionOpen = true
+    }
+
+    /// Removes Debian (everything installed in it). Only before a session was opened, or followed by a restart.
+    func removeRoot() throws {
+        try? fm.removeItem(at: root.deletingLastPathComponent().appendingPathComponent("rootfs.partial"))
+        if fm.fileExists(atPath: root.path) { try fm.removeItem(at: root) }
+    }
+
+    // ---- programs
+
+    static let baseEnv: [String: String] = [
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "USER": "root",
+        "LOGNAME": "root", "SHELL": "/bin/bash", "LANG": "C.UTF-8", "TMPDIR": "/tmp", "TERM": "dumb",
+        "NODE_OPTIONS": "--jitless", "DEBIAN_FRONTEND": "noninteractive", "POLYGLOT": "ios",
+    ]
+
+    private static func env(_ extra: [String: String]) -> [String] {
+        baseEnv.merging(extra) { $1 }.map { "\($0.key)=\($0.value)" }.sorted()
+    }
+
+    /// Starts a program. fds: host fds for its stdin/stdout/stderr (-1: /dev/null). pid, or nil (see the log).
+    func spawn(_ argv: [String], env extra: [String: String], cwd: String, fds: (Int32, Int32, Int32), tty: OpaquePointer? = nil) -> Int? {
+        guard sessionOpen else { return nil }
+        let a = LinuxSystem.packed(argv), e = LinuxSystem.packed(LinuxSystem.env(extra))
+        let pid = a.withUnsafeBufferPointer { ap in
+            e.withUnsafeBufferPointer { ep in
+                pg_spawn(ap.baseAddress, Int32(argv.count), ep.baseAddress, Int32(LinuxSystem.env(extra).count), cwd,
+                         fds.0, fds.1, fds.2, tty)
+            }
+        }
+        return pid > 0 ? Int(pid) : nil
+    }
+
+    private static func packed(_ strings: [String]) -> [CChar] {
+        var out: [CChar] = []
+        for s in strings { out += s.utf8CString }   // (utf8CString ends in \0)
+        return out
+    }
+
+    func exec(_ script: String, cwd: String, env: [String: String], timeout: TimeInterval?, onOutput: ((String) -> Void)?) async -> ExecResult {
+        await exec(script, cwd: cwd, env: env, login: true, timeout: timeout, onOutput: onOutput)
+    }
+
+    func exec(_ script: String, cwd: String = "/root", env: [String: String] = [:], login: Bool, timeout: TimeInterval?,
+              onOutput: ((String) -> Void)?) async -> ExecResult {
+        await withCheckedContinuation { c in
+            DispatchQueue.global(qos: .userInitiated).async {
+                c.resume(returning: self.execSync(script, cwd: cwd, env: env, login: login, timeout: timeout, onOutput: onOutput))
+            }
+        }
+    }
+
+    private func execSync(_ script: String, cwd: String, env: [String: String], login: Bool, timeout: TimeInterval?,
+                          onOutput: ((String) -> Void)?) -> ExecResult {
+        var p: [Int32] = [0, 0]
+        guard pipe(&p) == 0 else { return ExecResult(code: -1, output: "pipe: \(String(cString: strerror(errno)))") }
+        let argv = ["/bin/bash"] + (login ? ["-l"] : []) + ["-c", script]
+        guard let pid = spawn(argv, env: env, cwd: cwd, fds: (-1, p[1], p[1])) else {
+            close(p[0]); close(p[1])
+            return ExecResult(code: -1, output: sessionOpen ? "the program did not start (see the log)" : "Linux is not ready")
+        }
+        close(p[1])
+        let reader = OutputReader(fd: p[0])
+        var all = Data(), timedOut = false
+        let deadline = timeout.map { Date().addingTimeInterval($0) }
+        var code: Int32 = -1
+        var ended = false
+        while true {
+            let chunk = reader.read(waitMs: ended ? 0 : 200)
+            if !chunk.isEmpty {
+                all.append(chunk)
+                if let onOutput, let s = reader.text(chunk) { onOutput(s) }
+                continue
+            }
+            if ended { break }
+            if pg_wait(pid, 0, &code) == 0 { ended = true; continue }
+            if let deadline, !timedOut, Date() > deadline { timedOut = true; pg_dump(); pg_signal(pid, 9) }
+        }
+        close(p[0])
+        return ExecResult(code: code, output: String(decoding: all, as: UTF8.self), timedOut: timedOut)
+    }
+
+    /// A program with pipes for stdin and stdout (a language server). stderr goes to `onError` line by line.
+    func process(_ command: String, cwd: String, env: [String: String] = [:], onError: @escaping (String) -> Void) -> LinuxProcess? {
+        var inp: [Int32] = [0, 0], out: [Int32] = [0, 0], err: [Int32] = [0, 0]
+        guard pipe(&inp) == 0, pipe(&out) == 0, pipe(&err) == 0 else { return nil }
+        let pid = spawn(["/bin/bash", "-l", "-c", "exec " + command], env: env, cwd: cwd, fds: (inp[0], out[1], err[1]))
+        close(inp[0]); close(out[1]); close(err[1])
+        guard let pid else { close(inp[1]); close(out[0]); close(err[0]); return nil }
+        let errHandle = FileHandle(fileDescriptor: err[0], closeOnDealloc: true)
+        let t = Thread {
+            var buf = Data()
+            while true {
+                let d = errHandle.availableData
+                if d.isEmpty { break }
+                buf.append(d)
+                while let nl = buf.firstIndex(of: 10) {
+                    onError(String(decoding: buf[buf.startIndex..<nl], as: UTF8.self))
+                    buf.removeSubrange(buf.startIndex...nl)
+                }
+            }
+        }
+        t.start()
+        return LinuxProcess(pid: pid, stdin: FileHandle(fileDescriptor: inp[1], closeOnDealloc: true),
+                            stdout: FileHandle(fileDescriptor: out[0], closeOnDealloc: true))
+    }
+
+    /// A terminal running `argv` (by default the interactive bash). Output arrives on a background thread.
+    func terminal(_ argv: [String] = ["/bin/bash", "--rcfile", "/opt/polyglot/ios/bashrc", "-i"], cwd: String, env: [String: String] = [:],
+                  rows: Int, cols: Int) -> TerminalProcess? {
+        var p: [Int32] = [0, 0]
+        guard sessionOpen, pipe(&p) == 0 else { return nil }
+        guard let tty = pg_tty_new(p[1]) else { close(p[0]); close(p[1]); return nil }
+        close(p[1])
+        pg_tty_resize(tty, Int32(rows), Int32(cols))
+        var e = env
+        e["TERM"] = "xterm-256color"
+        e["COLORTERM"] = "truecolor"
+        guard let pid = spawn(argv, env: e, cwd: cwd, fds: (-1, -1, -1), tty: tty) else {
+            pg_tty_close(tty); close(p[0]); return nil
+        }
+        return TerminalProcess(pid: pid, tty: tty, readFD: p[0])
+    }
+}
+
+struct LinuxError: LocalizedError {
+    var message: String
+    init(_ m: String) { message = m }
+    var errorDescription: String? { message }
+}
+
+/// Reads a pipe with a wait; text() turns chunks into strings without splitting a UTF-8 character.
+final class OutputReader {
+    let fd: Int32
+    private var pending = Data()
+    init(fd: Int32) { self.fd = fd }
+
+    func read(waitMs: Int32) -> Data {
+        var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        guard poll(&pfd, 1, waitMs) > 0 else { return Data() }
+        var buf = [UInt8](repeating: 0, count: 65536)
+        let n = Foundation.read(fd, &buf, buf.count)
+        return n > 0 ? Data(buf[0..<n]) : Data()
+    }
+
+    func text(_ chunk: Data) -> String? {
+        pending.append(chunk)
+        var cut = pending.count
+        // keep an unfinished UTF-8 sequence at the end for the next chunk
+        var i = pending.count - 1, back = 0
+        while i >= 0 && back < 4 {
+            let b = pending[pending.startIndex + i]
+            if b & 0xC0 == 0x80 { i -= 1; back += 1; continue }
+            let need = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1
+            if need > back + 1 { cut = i }
+            break
+        }
+        let s = String(decoding: pending.prefix(cut), as: UTF8.self)
+        pending = Data(pending.suffix(from: pending.startIndex + cut))
+        return s.isEmpty ? nil : s
+    }
+}
+
+final class LinuxProcess {
+    let pid: Int
+    let stdin: FileHandle
+    let stdout: FileHandle
+    init(pid: Int, stdin: FileHandle, stdout: FileHandle) { self.pid = pid; self.stdin = stdin; self.stdout = stdout }
+    var running: Bool { var c: Int32 = 0; return pg_wait(pid, 0, &c) == 1 }
+    func stop() { pg_signal(pid, 15); DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [pid] in pg_signal(pid, 9) } }
+}
+
+/// A program on an lxl terminal. Output comes on a reader thread until the program ended.
+final class TerminalProcess {
+    let pid: Int
+    private let tty: OpaquePointer
+    private let readFD: Int32
+    private let lock = NSLock()
+    private var closed = false
+    var onOutput: (Data) -> Void = { _ in }
+    var onExit: (Int32) -> Void = { _ in }
+    private(set) var exitCode: Int32?
+
+    init(pid: Int, tty: OpaquePointer, readFD: Int32) {
+        self.pid = pid; self.tty = tty; self.readFD = readFD
+    }
+
+    /// Call once the handlers are set.
+    func start() {
+        let t = Thread { [self] in
+            let reader = OutputReader(fd: readFD)
+            var ended = false, code: Int32 = 0
+            while true {
+                let d = reader.read(waitMs: ended ? 0 : 100)
+                if !d.isEmpty { onOutput(d); continue }
+                if ended { break }
+                if pg_wait(pid, 0, &code) == 0 { ended = true }
+            }
+            lock.lock()
+            closed = true
+            lock.unlock()
+            pg_tty_close(tty)
+            close(readFD)
+            exitCode = code
+            onExit(code)
+        }
+        t.name = "terminal \(pid)"
+        t.start()
+    }
+
+    private func withTty(_ body: (OpaquePointer) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        if !closed { body(tty) }
+    }
+
+    func send(_ bytes: [UInt8]) { withTty { t in bytes.withUnsafeBytes { pg_tty_input(t, $0.baseAddress, $0.count) } } }
+    func send(_ text: String) { send(Array(text.utf8)) }
+    func resize(rows: Int, cols: Int) { withTty { pg_tty_resize($0, Int32(rows), Int32(cols)) } }
+    func interrupt() { send([3]) }
+    func kill() { pg_signal(pid, 9) }
+    var running: Bool { lock.lock(); defer { lock.unlock() }; return !closed }
+}

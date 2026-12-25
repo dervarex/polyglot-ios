@@ -1,0 +1,64 @@
+# Polyglot for iPad: `xcodegen generate` here makes Polyglot.xcodeproj (not committed). Before building,
+# ./build-lxl.sh builds lxl (static library per SDK) and the guest helpers. Docs: ../docs/build.md
+name: Polyglot
+options:
+  bundleIdPrefix: com.dervarex
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+packages:
+  Runestone:
+    url: https://github.com/simonbs/Runestone
+    branch: main
+  TreeSitterLanguages:
+    url: https://github.com/simonbs/TreeSitterLanguages
+    branch: main
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    exactVersion: 1.18.0   # the last release before its build-info plugin, which xcodebuild cannot run (docs/build.md)
+targets:
+  Polyglot:
+    type: application
+    platform: iOS
+    sources:
+      - path: Polyglot
+        excludes: ["Resources/**"]
+      - path: ../../app/src/main/assets/languages
+        type: folder
+        buildPhase: resources
+      - path: ../guest
+        type: folder
+        buildPhase: resources
+      - path: build/guest-bin
+        type: folder
+        buildPhase: resources
+      - path: Polyglot/Resources/Assets.xcassets
+    dependencies:
+      - package: Runestone
+      - package: TreeSitterLanguages
+        products: [TreeSitterBashRunestone, TreeSitterCRunestone, TreeSitterCPPRunestone, TreeSitterJavaScriptRunestone,
+                   TreeSitterTypeScriptRunestone, TreeSitterTSXRunestone, TreeSitterPythonRunestone, TreeSitterRustRunestone,
+                   TreeSitterGoRunestone, TreeSitterJavaRunestone, TreeSitterCSharpRunestone, TreeSitterJSONRunestone,
+                   TreeSitterTOMLRunestone, TreeSitterMarkdownRunestone, TreeSitterYAMLRunestone, TreeSitterCMakeRunestone,
+                   TreeSitterHTMLRunestone, TreeSitterCSSRunestone]
+      - package: SwiftTerm
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.dervarex.polyglot
+        PRODUCT_NAME: Polyglot
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "2"
+        SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: Polyglot/Platform/Bridge.h
+        GCC_C_LANGUAGE_STANDARD: gnu11
+        LIBRARY_SEARCH_PATHS[sdk=iphoneos*]: $(SRCROOT)/build/lxl-iphoneos
+        LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]: $(SRCROOT)/build/lxl-iphonesimulator
+        OTHER_LDFLAGS: ["-llxl", "-lz"]
+        ARCHS: arm64
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+        CODE_SIGN_ENTITLEMENTS: Polyglot/Resources/Polyglot.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Polyglot/Resources/Info.plist

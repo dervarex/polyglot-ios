@@ -1,0 +1,7 @@
+{
+  "id": "base", "name": "Base tools", "kind": "component",
+  "description": "Certificates, curl, git, zip/xz, nano, less",
+  "size": "≈ 40 MB",
+  "check": "command -v git && command -v curl && test -s /etc/ssl/certs/ca-certificates.crt && command -v unzip",
+  "version": "git --version"
+}

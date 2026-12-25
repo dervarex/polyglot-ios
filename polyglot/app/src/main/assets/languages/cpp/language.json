@@ -1,0 +1,33 @@
+{
+  "id": "cpp",
+  "name": "C++",
+  "description": "G++ (C++20), CMake, gdb. Language server: clangd.",
+  "badge": "C++", "color": "#00599C",
+  "extensions": ["cpp", "cc", "cxx", "hpp", "hh", "hxx", "ipp"],
+  "fileNames": ["CMakeLists.txt"],
+  "grammar": "cpp",
+  "comment": "//",
+  "requires": ["build", "c"],
+  "size": "≈ 400 MB (shared with C)",
+  "check": "command -v g++ && command -v clangd && command -v cmake",
+  "version": "g++ --version | head -1; cmake --version | head -1",
+  "runFile": "g++ -std=c++20 -Wall -Wextra -g -o \"$OUT/main\" \"$FILE\" && \"$OUT/main\"",
+  "templates": [
+    {"id": "file", "name": "Single file", "description": "One file, compiled with g++", "dir": "templates/file", "open": "main.cpp", "expect": "Hello from C++"},
+    {"id": "cmake", "name": "CMake project", "description": "CMakeLists.txt, library + app, CTest tests", "dir": "templates/cmake", "open": "src/main.cpp",
+     "build": "cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON >/dev/null && cmake --build build",
+     "run": "cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON >/dev/null && cmake --build build && ./build/{{name}}",
+     "test": "cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON >/dev/null && cmake --build build && ctest --test-dir build --output-on-failure",
+     "detect": ["CMakeLists.txt"], "expect": "Hello, world"}
+  ],
+  "errors": ["gcc"],
+  "packages": {
+    "add": "apt-get install -y \"$PKG\"",
+    "remove": "apt-get remove -y \"$PKG\"",
+    "list": "apt list --installed 2>/dev/null | grep -- -dev/",
+    "hint": "Debian library package, e.g. libfmt-dev",
+    "search": "https://packages.debian.org/search?suite=trixie&keywords={}"
+  },
+  "lsp": {"command": "clangd --background-index=false --header-insertion=never", "languageId": "cpp", "check": "command -v clangd"},
+  "selftest": {"errorFile": "samples/error.cpp", "errorLine": 5, "completionFile": "samples/completion.cpp", "completionLine": 4, "completionColumn": 13, "completionExpect": "vector"}
+}
