@@ -56,6 +56,18 @@ static void kinds(uint8_t *d, uint64_t v, uint64_t w, int round) {
           f1 == (uint64_t)(uintptr_t)(d + 432) && (f0 & 0x40000000u), what);
 }
 
+/* several threads store through the same instruction at once: one thread's fault turns the place into a branch
+ * to a stub while others are faulting there (lxl then emulates the instruction the place had) */
+static __attribute__((noinline)) void put32(uint32_t *p, uint32_t v) { __asm__ volatile("str %w1, [%0]" :: "r"(p), "r"(v) : "memory"); }
+static uint32_t *together;
+static volatile int go;
+static void *storer(void *a) {
+    long k = (long)(intptr_t)a;
+    while (!go) { }
+    for (uint32_t i = 1; i <= 20000; i++) put32(together + k * 16, i);
+    return NULL;
+}
+
 static volatile uint32_t *hot;
 static volatile int stop, last;
 static void *runner(void *a) {
@@ -115,6 +127,14 @@ int main(void) {
     void *runs;
     pthread_join(t, &runs);
     CHECK(last == 1 || last == 2, "code patched while another thread runs it");
+
+    together = (uint32_t *)(code + 12288);
+    pthread_t ts[4];
+    for (long k = 0; k < 4; k++) pthread_create(&ts[k], NULL, storer, (void *)(intptr_t)k);
+    go = 1;
+    for (int k = 0; k < 4; k++) pthread_join(ts[k], NULL);
+    CHECK(together[0] == 20000 && together[16] == 20000 && together[32] == 20000 && together[48] == 20000,
+          "4 threads storing through the same instruction at once");
 
     /* an assembler's way: one instruction at a time */
     double t0 = now();

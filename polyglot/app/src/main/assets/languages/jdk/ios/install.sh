@@ -1,15 +1,15 @@
 # iOS: OpenJDK 25 from Debian, with HotSpot's JIT. lxl gives the server VM JIT memory (executable at the
 # program's address, written through an alias; polyglot/ios/docs/jvm.md). Debian's own libjvm.so uses x18, which
 # iOS clears on thread switches, so the server VM comes from a build of the same Debian source with x18 reserved
-# (polyglot/ios/jvm/, release jvm-<version>-r18 of the public mirror dervarex/polyglot-ios). It only fits the
+# (polyglot/ios/jvm/, release jvm-<version>-r18.2 of the public mirror dervarex/polyglot-ios). It only fits the
 # Debian version it was built from: for another one Java stays on Zero (the interpreter). Zero stays installed
 # (`java -zero`), and is the default until the server VM is in place: dpkg's scripts run java during the install.
 v=25
 cfg=/etc/java-$v-openjdk/jvm-$(dpkg --print-architecture).cfg
 jh=/usr/lib/jvm/java-$v-openjdk-$ARCH
 JIT_FOR=25.0.5.1+2-1~deb13u1
-JIT_URL=https://github.com/dervarex/polyglot-ios/releases/download/jvm-25.0.5.1-r18/libjvm-r18.tar.gz
-JIT_SHA256=714b5dfd56da1dd142438089ca3556e1a276ecd729b59c84c7e37715801a8fb8
+JIT_URL=https://github.com/dervarex/polyglot-ios/releases/download/jvm-25.0.5.1-r18.2/libjvm-r18.tar.gz
+JIT_SHA256=87a11aeefd6f3ae92eca044223f25e87cd77c69cca7e9243e0e27be08d8f146b
 zero_first() {
   mkdir -p "$(dirname "$cfg")"
   printf '%s\n' '# Polyglot for iOS: Zero (interpreter) is the default; the JIT VMs cannot run here.' \

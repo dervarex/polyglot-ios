@@ -84,7 +84,10 @@ The terminal echoes the command line, so a match can come from the echo before t
 `e2e/ci.sh` builds lxl and the guest helpers and creates a **case-sensitive** APFS volume (iOS file systems
 are case-sensitive, and Debian has files differing only in case). It then runs e2e.py with `--logs out/logs`.
 
-- Workflow `polyglot-ios-e2e`, manual input `only: rust,python` for a subset.
+- Workflow `polyglot-ios-e2e`, manual input `only: rust,python` for a subset, `txm: 1` for code memory as on
+  the iPad (`LXL_FAKE_TXM=1`: JIT store places get stubs only in that mode). From here:
+  `public/sync.sh --run e2e --only java --txm`. A step whose JVM crashed gets its `hs_err_pid*.log` appended
+  to its log (registers, si_addr, the code around pc).
 - Artifact `ios-e2e`: `results.txt` (RESULT lines), `e2e.txt` (all output), `logs/NNN-<step>.txt` (each step's
   full output). A crashing step also shows "lxl lines:", lxl's own messages from that step.
 - A failed `dpkg` step is retried once with `dpkg --configure -a && apt-get -y -f install`.

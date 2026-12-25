@@ -54,10 +54,17 @@ mapping of the same memory (an alias, see [device.md](device.md)). Four things m
 1. **x18.** iOS clears x18 on thread switches, and Debian's libjvm.so (C1/C2 and its own C++ code) uses it.
    HotSpot already has a switch for platforms that reserve x18 (`R18_RESERVED`, set for macOS and Windows).
    `polyglot/ios/jvm/` builds Debian's own source package with it set for Linux too
-   (`r18-reserved.patch`, one line) on a free Linux arm64 runner of the public mirror (workflow
-   `polyglot-jvm.yml`, input `tag`). It releases `libjvm-r18.tar.gz` (libjvm.so plus fresh CDS archives) as
-   `jvm-<version>-r18`. It fits only the Debian version it was built from. `java -version` shows
-   `25.0.5.1+2-polyglot-r18`.
+   (`r18-reserved.patch`) on a free Linux arm64 runner of the public mirror (workflow `polyglot-jvm.yml`,
+   input `tag`). It releases `libjvm-r18.tar.gz` (libjvm.so plus fresh CDS archives) as `jvm-<version>-r18.2`.
+   It fits only the Debian version it was built from. `java -version` shows `polyglot-r18.2`.
+   The switch is needed in two places. The header (`globalDefinitions_aarch64.hpp`) covers the C++ code: the
+   interpreter, C1 and the stubs. C2's register masks are made by `adlc` from `aarch64.ad`, which has its own
+   `#ifdef R18_RESERVED`, and the make file (`GensrcAdlc.gmk`) passes `-DR18_RESERVED` to adlc for macOS and
+   Windows only. The first release (`jvm-25.0.5.1-r18`) had only the header part: C2 used w18 as a loop counter,
+   which ran under qemu (it keeps x18) and crashed on the Mac (`SIGSEGV` in a C2 method). `LXL_JIT_X18=1` lists
+   instructions naming x18 in the JIT regions when a program ends (data decodes too: look at the code, e.g.
+   `mov w18, #1` then `add w18, w18, #4` in a loop is real use, `stp x18, x19, [sp, ...]` in a stub that saves
+   every register is not).
 2. **JIT regions in lxl** (`linux-layer/src/jit.c`). Anonymous write+exec memory (`mmap`, or `mprotect`
    to write+exec) becomes a JIT region: executable at the program's address, writable only through an alias.
    The program's stores into it fault, and lxl decodes the store and does it through the alias (every store
@@ -91,12 +98,25 @@ fib(30), 200 000 HashMap merges and a 100 000-character StringBuilder (`/root/jt
 | server, C1 only | 23 ms | 244 ms | 8 s |
 | server, C1+C2 | 26–35 ms | 269–326 ms | 9.5–10.4 s |
 | C1+C2 with `LXL_FAKE_TXM=1` | 36 ms | 310 ms | 9.9 s |
+| C1+C2, `LXL_FAKE_TXM=1`, store places patched | 28 ms | 268 ms | 7.6 s (10.5 s without, same day) |
 
 One run of that program makes about 900 000 stores into the code cache (HotSpot assembles into buffers that
-live there). Each is a fault: ~3 µs under qemu. On the iPad a fault is a Mach exception, and its cost per store
-is not measured yet. If it is too slow: patch the storing instructions in libjvm.so (memcpy, the assembler's
-emit) to write through the alias directly. That needs one constant distance between the code and its alias for
-all regions.
+live there). Each is a fault: ~3 µs under qemu, **19.5 µs on the Mac** (a Mach exception: `test/jit.c` there).
+That alone would be ~17 s per small program on Apple. So lxl patches the store places (`code_patch_store` in
+`code.c`, only with TXM: the iPad or `LXL_FAKE_TXM=1`). After a store into JIT memory has been emulated, its
+instruction (in libjvm.so, libc's memcpy, ...) becomes a branch to a stub. The stub saves x16, x17, x30 and the
+flags, computes the address from the instruction's operands, and calls `lxl_jit_xlate` (`entry.S`). That looks
+the address up in a small table jit.c publishes (`lxl_jit_xtab`: lo, size, distance to the alias per region,
+rebuilt into one of four buffers on every change). Then the original store runs at the alias (or at the
+address itself, for ordinary memory), with its write-back. The busiest place, `str w1, [x2]` in libjvm.so, was
+135 000 stores alone. With it: **876 000 emulated stores → 3 900**, 1 545 places patched. Not patched: stores
+relative to sp, exclusives, atomics, store-release (they keep the fault path). The cost for ordinary memory at
+a patched place is ~20 instructions per store. `LXL_NO_STORE_PATCH=1` turns it off; `LXL_STATS=1` prints the
+busiest places that still faulted. The stub is made visible to instruction fetch before the branch to it is
+written; another core sees either the old store (it faults and is emulated) or the branch. Such a late fault
+finds the branch at its pc, not the store: lxl keeps each place's original instruction
+(`code_store_original`) and emulates that. Without it the fault went on to the JVM (SIGSEGV in a C2 compiler
+thread in the local e2e; `test/jit.c` has 4 threads storing through one instruction at once for this).
 
 Open on the iPad (not tried yet):
 - The debugger's regions are never given back. Each java run leaves its committed code cache behind (address

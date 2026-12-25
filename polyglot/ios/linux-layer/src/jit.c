@@ -471,10 +471,11 @@ int jit_fault(struct lxl_fault *f) {
     uint32_t insn;
     memcpy(&insn, (void *)(uintptr_t)f->pc, 4);
     uint64_t pc = f->pc;
+    int was_patched = (insn & 0xFC000000u) == 0x14000000u && code_store_original(pc, &insn);   /* (patched meanwhile) */
     struct jit *to = f->addr ? jit_of(f->addr, 1) : NULL;
     int r = emulate(insn, f);
     if (r && stats_on) count_site(pc);
-    if (r && patch_on && to && !jit_of(pc, 4)) code_patch_store(pc, insn, to->owner);   /* next time no fault */
+    if (r && patch_on && to && !was_patched && !jit_of(pc, 4)) code_patch_store(pc, insn, to->owner);   /* next time no fault */
     if (!r && lxl_trace) lxl_log("JIT region write not emulated: %08x at %#llx (address %#llx)", insn, (unsigned long long)f->pc, (unsigned long long)f->addr);
     return r;
 }

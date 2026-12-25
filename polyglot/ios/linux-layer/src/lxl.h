@@ -58,6 +58,7 @@ int jit_write(uint64_t ea, const void *data, size_t n);
 void jit_top_sites(void);
 int code_patch_store(uint64_t pc, uint32_t w, int owner);   /* code.c: a store site into JIT memory -> a stub */
 long code_store_sites(void);
+int code_store_original(uint64_t pc, uint32_t *insn);   /* a patched store place: its instruction */
 long code_x18_scan(const uint8_t *lo, const uint8_t *hi, int show);   /* LXL_STATS: where the stores into JIT memory came from */
 int jit_overlaps(uint64_t lo, uint64_t hi);
 int jit_unmap(uint64_t lo, uint64_t hi, uint64_t (*holes)[2], int max);   /* holes: the rest, to unmap */

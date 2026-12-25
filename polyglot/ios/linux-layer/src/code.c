@@ -585,7 +585,10 @@ static uint32_t str_slot(unsigned t, unsigned n, uint32_t off) { return 0xF90000
 #define LDUR_S(r) (0xF85003E0u | (r))
 #define LDUR_R(r) (0xF85083E0u | (r))
 
-static uint32_t *install_for(uint32_t *site, struct stub *s, int owner) {   /* the stub, or NULL: no memory in reach */
+/* the stub, or NULL: no memory in reach. live: other threads may run the site now, so the stub is made visible
+ * to instruction fetch before the branch to it is written (a pool line may hold an earlier stub in some core's
+ * instruction cache) */
+static uint32_t *install_live(uint32_t *site, struct stub *s, int owner, int live) {
     size_t bytes = round_up((size_t)s->n * 4, 8);
     uint8_t *mem = stub_space_for((uint8_t *)site, bytes, owner);
     if (!mem) return NULL;
@@ -595,11 +598,15 @@ static uint32_t *install_for(uint32_t *site, struct stub *s, int owner) {   /* t
         w[s->fix[i].at] = b_to((uint64_t)(uintptr_t)&out[s->fix[i].at], s->fix[i].target);
     if (s->literal_at >= 0) memcpy(&w[s->literal_at], &s->literal, 8);
     if (s->literal2_at > 0) memcpy(&w[s->literal2_at], &s->literal2, 8);
+    if (live) {
+        if (w != out) __builtin___clear_cache((char *)w, (char *)(w + s->n));
+        __builtin___clear_cache((char *)out, (char *)(out + s->n));
+    }
     __atomic_store_n((uint32_t *)wp(site), b_to((uint64_t)(uintptr_t)site, (uint64_t)(uintptr_t)out), __ATOMIC_RELEASE);
     return out;
 }
 static int install(uint32_t *site, struct stub *s) {   /* 0, or -2: no stub memory in reach */
-    return install_for(site, s, sys_mm_id()) ? 0 : -2;
+    return install_live(site, s, sys_mm_id(), 0) ? 0 : -2;
 }
 
 /* ---- x18 ---- */
@@ -1134,6 +1141,27 @@ static int scan(uint8_t *lo, uint8_t *hi, const char *name, const struct fns *fn
 extern void lxl_jit_xlate(void);
 extern uint64_t *lxl_jit_xtab;
 static long n_store_sites;
+/* the instruction each patched place had: a fault can still come from it after the branch is in (another core
+ * had fetched the store; qemu runs its old translation), and the branch says nothing about the store.
+ * Open addressing; written under big, read in fault handlers (pc published after the instruction). */
+#define NORIG 16384
+static struct { uint64_t pc; uint32_t insn; } originals[NORIG];
+static void remember_original(uint64_t pc, uint32_t insn) {
+    for (unsigned i = (unsigned)(pc >> 2) % NORIG, k = 0; k < NORIG; k++, i = (i + 1) % NORIG)
+        if (!originals[i].pc || originals[i].pc == pc) {
+            originals[i].insn = insn;
+            __atomic_store_n(&originals[i].pc, pc, __ATOMIC_RELEASE);
+            return;
+        }
+}
+int code_store_original(uint64_t pc, uint32_t *insn) {
+    for (unsigned i = (unsigned)(pc >> 2) % NORIG, k = 0; k < NORIG; k++, i = (i + 1) % NORIG) {
+        uint64_t p = __atomic_load_n(&originals[i].pc, __ATOMIC_ACQUIRE);
+        if (!p) return 0;
+        if (p == pc) { *insn = originals[i].insn; return 1; }
+    }
+    return 0;
+}
 static int saved_at(unsigned r) { return r == 16 ? 0 : r == 17 ? 8 : 16; }   /* the stub's slots: x16 x17 x30 */
 static int scratch(unsigned r) { return r == 16 || r == 17 || r == 30; }
 static uint32_t ldr_sp(unsigned t, int off) { return 0xF9400000u | (uint32_t)(off / 8) << 10 | 31u << 5 | t; }
@@ -1218,11 +1246,11 @@ int code_patch_store(uint64_t pc, uint32_t w, int owner) {
     int in_pool = 0;
     for (int i = 0; i < npools && !in_pool; i++)
         in_pool = pc >= (uint64_t)(uintptr_t)pools[i].lo && pc < (uint64_t)(uintptr_t)pools[i].lo + pools[i].size;
-    if (!in_pool && code_in_arena(site, 4) && __atomic_load_n(site, __ATOMIC_ACQUIRE) == w) {
+    if (!in_pool && n_store_sites < NORIG / 2 && code_in_arena(site, 4) && __atomic_load_n(site, __ATOMIC_ACQUIRE) == w) {
         struct stub st = { .n = 0, .nfix = 0, .literal_at = -1, .literal2_at = 0 };
         uint32_t *out;
-        if (store_stub(&st, w, pc + 4) == 0 && (out = install_for(site, &st, owner))) {
-            __builtin___clear_cache((char *)out, (char *)(out + st.n));
+        if (store_stub(&st, w, pc + 4) == 0 && (remember_original(pc, w), out = install_live(site, &st, owner, 1))) {
+            /* (one aligned 4-byte write: a core sees the store or the branch; the store faults and is done) */
             __builtin___clear_cache((char *)site, (char *)(site + 1));
             n_store_sites++;
             r = 0;
@@ -1243,7 +1271,7 @@ long code_x18_scan(const uint8_t *lo, const uint8_t *hi, int show) {
         if (!v || ((v & 31) != 18 && ((v >> 5) & 31) != 18 && ((v >> 10) & 31) != 18 && ((v >> 16) & 31) != 18)) continue;
         char mn[32] = "?", ops[160] = "";
         if (disasm(v, (uint64_t)(uintptr_t)w, mn, ops) != 0 || !reg_in(ops, 18)) continue;
-        if (n++ < show) lxl_log("  x18 in generated code at %#llx: %08x %s %s", (unsigned long long)(uintptr_t)w, v, mn, ops);
+        if (n++ < show || getenv("LXL_JIT_X18_ALL")) lxl_log("  x18 in generated code at %#llx: %08x %s %s", (unsigned long long)(uintptr_t)w, v, mn, ops);
     }
     return n;
 }
