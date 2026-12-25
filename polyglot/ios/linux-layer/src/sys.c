@@ -2051,6 +2051,14 @@ _Noreturn void sys_fault(struct lxl_fault *f, struct regs *g) {
     guest_leave();
     if (stopped()) quit_thread();
     int sig = f->sig;
+    if (in_program && f->addr == f->pc && jit_learning_at(f->pc)) {
+        /* code run in JIT memory that is plain memory this launch (learning): the program ends, as said when it
+         * got it; its own handler would run into the same code again (HotSpot's error reporting calls stubs there:
+         * frame after frame until the stack was gone) */
+        lxl_log("%s ran code in JIT memory that was not prepared at launch: it ends here (relaunch through StikDebug: then it is)",
+                me->exe);
+        lxl_crash_exit(sig);
+    }
     uint64_t bit = sig >= 1 && sig <= 64 ? 1ull << (sig - 1) : 0;
     struct lsigact a;
     memset(&a, 0, sizeof a);

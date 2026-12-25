@@ -185,6 +185,13 @@ program. The plan is already written by then (it is saved at the miss).
   next 128 MB request: a JVM thread's malloc arena, whose buffers then lay in JIT regions the host cannot write
   (`read()` into them: EFAULT, "Unable to load .../lib/modules" in maven's forked JVM). Every munmap now trims
   the records (`jit_trim_reservations`).
+- **Two JVMs at once, one code cache in the plan.** maven's JVM and the one surefire starts for the tests both
+  reserve 240 MB; the plan wrote a gone reservation only if no live one had its size, so surefire's JVM learned
+  again at every launch. Each reservation that had nothing prepared now gets its own `j` line.
+- **Code run in learning memory looped.** HotSpot's SIGSEGV handler, called for code run in the plain memory of a
+  learning launch, ran into the same memory again (its error reporting calls stubs there), frame after frame,
+  until lxl's next frame write hit the end of the stack (signal 11 "in lxl"). Now lxl ends the program right
+  there (`jit_learning_at`, "ran code in JIT memory that was not prepared at launch").
 - **The e2e is one launch per step**, so a plan ages about 50 times faster than in the app: dpkg-deb, last used
   in the base install, was gone 30 steps later at the JDK install (one more relaunch). In the app a launch is an
   app start; after 10 starts without an install the first install needs one relaunch.

@@ -176,7 +176,8 @@ static int nloose;
 
 /* reservations with JIT regions that are gone (unmapped, or their program ended without keeping them): the plan
  * still prepares one of that size and use */
-static struct { uint64_t size; int last, n; uint64_t r[RESV_REGS][2]; } hist[16];
+static struct { uint64_t size; int last, n, learned; uint64_t r[RESV_REGS][2]; } hist[16];   /* learned: how many
+                                                                                     * of them had nothing prepared */
 static int nhist;
 
 static void add_range(uint64_t (*v)[2], int *n, uint64_t lo, uint64_t hi) {   /* into a sorted list, merged */
@@ -208,7 +209,9 @@ static void remember(const struct resv *r) {   /* (under the lock) r is about to
         nhist++;
         hist[i].size = size;
         hist[i].n = 0;
+        hist[i].learned = 0;
     }
+    if (r->learn && hist[i].learned < 4) hist[i].learned++;
     for (int k = 0; k < r->nuse; k++) add_range(hist[i].r, &hist[i].n, r->use[k][0] - r->lo, r->use[k][1] - r->lo);
     hist[i].last = (int)code_launch();
 }
@@ -263,14 +266,19 @@ void jit_plan_write(FILE *f) {
         for (int k = 0; k < n; k++) fprintf(f, " %llx:%llx", (unsigned long long)g[k][0], (unsigned long long)g[k][1]);
         fputc('\n', f);
     }
-    for (int i = 0; i < nhist; i++) {   /* (gone ones of a size no live one has) */
+    /* gone ones: of a size no live one has; and one more each that had nothing prepared (a JVM next to another one:
+     * maven's and the one surefire starts for the tests want a code cache of the same size at the same time) */
+    for (int i = 0; i < nhist; i++) {
         int live = 0;
         for (int k = 0; k < NRESV && !live; k++) live = resvs[k].hi && resvs[k].hi - resvs[k].lo == hist[i].size;
-        if (live || now - hist[i].last > PLAN_KEEP || !hist[i].n) continue;
-        fprintf(f, "j %d %llu %d", hist[i].last, (unsigned long long)hist[i].size, hist[i].n);
-        for (int k = 0; k < hist[i].n; k++)
-            fprintf(f, " %llx:%llx", (unsigned long long)hist[i].r[k][0], (unsigned long long)(hist[i].r[k][1] - hist[i].r[k][0]));
-        fputc('\n', f);
+        if (now - hist[i].last > PLAN_KEEP || !hist[i].n) continue;
+        int times = live ? hist[i].learned : hist[i].learned > 1 ? hist[i].learned : 1;
+        for (int t = 0; t < times; t++) {
+            fprintf(f, "j %d %llu %d", hist[i].last, (unsigned long long)hist[i].size, hist[i].n);
+            for (int k = 0; k < hist[i].n; k++)
+                fprintf(f, " %llx:%llx", (unsigned long long)hist[i].r[k][0], (unsigned long long)(hist[i].r[k][1] - hist[i].r[k][0]));
+            fputc('\n', f);
+        }
     }
     for (int i = 0; i < nloose; i++) fprintf(f, "p %llu %d\n", (unsigned long long)loose[i].len, loose[i].count);
     pthread_mutex_unlock(&lock);
@@ -616,6 +624,15 @@ int jit_unmap(uint64_t lo, uint64_t hi, uint64_t (*holes)[2], int max, int spare
     publish();
     pthread_mutex_unlock(&lock);
     return n;
+}
+
+/* is pc in a reservation that is learning (its commits got plain memory): code run there ends the program */
+int jit_learning_at(uint64_t pc) {
+    pthread_mutex_lock(&lock);
+    struct resv *r = resv_of(pc, pc + 4);
+    int learn = r && r->learn && !jit_of(pc, 1);
+    pthread_mutex_unlock(&lock);
+    return learn;
 }
 
 /* sys.c, after a munmap of [lo, hi) with no JIT memory in it: a no-access reservation loses that part. glibc's

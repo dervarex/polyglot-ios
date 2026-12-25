@@ -97,7 +97,8 @@ size_t code_image_len(int fd);
 int code_resv_fits(int fd, size_t len);   /* len: what ld.so reserves for fd's image? */   /* what ld.so maps of an ELF file at once (0: not one) */
 void code_new_file(const char *host);   /* a file renamed into place (ELF: maybe prepared next launch) */
 void code_closing(int fd);              /* a host fd being closed (written ELF files, as above) */
-void jit_trim_reservations(uint64_t lo, uint64_t hi);   /* a munmap with no JIT memory in it */
+void jit_trim_reservations(uint64_t lo, uint64_t hi);
+int jit_learning_at(uint64_t pc);                       /* plain memory of a learning reservation: code there ends it */   /* a munmap with no JIT memory in it */
 void code_missed(void);   /* a JIT commit found no code memory (counted by code_missing) */
 void code_loading(const char *gpath);   /* this thread starts gpath (what it needs, should code memory be missing) */
 void jit_plan_write(FILE *f);        /* jit.c: its part of the plan */
