@@ -234,6 +234,7 @@ static uint8_t *region(uint8_t *at, size_t size, uint8_t **alias, int fake) {
             at = NULL, size = 0;
         }
         for (int i = 0; i < 3 && !rx && size; i++) {
+            if (lxl_log_exec) lxl_log("asking the debugger for %zu KB of code memory at %p", size >> 10, at);   /* (the last line if it never answers) */
             uint64_t v = lxl_jit26_prepare((uint64_t)(uintptr_t)at, size);
             if (usable_region(v) && (!at || v == (uint64_t)(uintptr_t)at)) rx = (uint8_t *)(uintptr_t)v;
             else { lxl_log("debugger answered %#llx for %zu bytes of code memory at %p", (unsigned long long)v, size, at); usleep(50000); }

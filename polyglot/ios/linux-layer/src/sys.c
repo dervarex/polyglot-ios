@@ -1425,7 +1425,7 @@ static long sys_execve(int dirfd, const char *path, char *const *argv, char *con
         mm_put(old, "execve");
         my_tid = me->pid;
         my_clear_tid = NULL;
-        if (lxl_trace) lxl_log("process %d: execve %s", me->pid, prog);
+        if (lxl_trace || lxl_log_exec) lxl_log("process %d: execve %s", me->pid, prog);
         lxl_exec_image(prog, argc, extra ? extra : av, envc, ev);   /* (av, ev, extra: a few KB, kept) */
     }
 fail:

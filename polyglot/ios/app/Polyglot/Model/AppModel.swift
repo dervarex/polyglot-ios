@@ -83,6 +83,7 @@ final class AppModel {
         try? fm.removeItem(at: prevURL)
         try? fm.moveItem(at: logURL, to: prevURL)
         pg_set_log_file(logURL.path)
+        setenv("LXL_LOG_EXEC", "1", 1)   // every program started and every request to the debugger, into the log
         pg_set_log_handler { line in
             guard let line else { return }
             let s = String(cString: line)

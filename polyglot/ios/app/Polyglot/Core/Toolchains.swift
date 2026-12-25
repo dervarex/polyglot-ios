@@ -74,7 +74,11 @@ final class Toolchains {
                 onOutput("==> Installing \(l.name)\n")
                 do { try sync(l) } catch { onOutput("==> \(l.name): \(error.localizedDescription)\n"); return false }
                 let r = await linux.exec(script(l, l.spec.installScript), cwd: "\(Paths.guestLanguages)/\(l.id)", env: [:], timeout: nil, onOutput: onOutput)
-                if !r.ok { onOutput("==> \(l.name): install script failed (exit \(r.code))\n"); return false }
+                if !r.ok {
+                    if r.code == -1, !r.output.isEmpty, r.output.count < 300 { onOutput(r.output + "\n") }   // (did not start)
+                    onOutput("==> \(l.name): install script failed (exit \(r.code)\(r.code == 133 ? ": a program got SIGTRAP, see Settings → lxl log" : ""))\n")
+                    return false
+                }
                 if !(await linux.exec(l.spec.check, timeout: 120).ok) {
                     onOutput("==> \(l.name): installed, but its check still fails: \(l.spec.check)\n"); return false
                 }

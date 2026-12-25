@@ -26,6 +26,7 @@ _Noreturn void lxl_resume(struct regs *r, uint64_t sp, uint64_t pc);  /* entry.S
 
 /* main.c */
 extern int lxl_trace;
+extern int lxl_log_exec;
 extern size_t lxl_page;
 extern char lxl_exe[4096];          /* program path, as the program sees it */
 void lxl_log(const char *fmt, ...);

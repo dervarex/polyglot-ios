@@ -374,6 +374,7 @@ struct SettingsSheet: View {
                         LabeledContent("Mode", value: "demo (no Linux)")
                     }
                     NavigationLink("lxl log (\(app.lxlLog.count) lines)") { LogView() }
+                    NavigationLink("lxl log of the launch before") { PreviousLogView() }
                 }
                 Section {
                     Button("Remove Debian…", role: .destructive) { confirmReset = true }
@@ -405,5 +406,20 @@ struct LogView: View {
         }
         .navigationTitle("lxl log")
         .toolbar { ShareLink(item: app.lxlLog.joined(separator: "\n")) }
+    }
+}
+
+/// lxl-previous.log: the log of the launch before (e.g. one that froze and was closed by force).
+struct PreviousLogView: View {
+    private var url: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("lxl-previous.log") }
+    var body: some View {
+        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        ScrollView {
+            Text(text.isEmpty ? "(empty)" : lines.suffix(1500).joined(separator: "\n")).font(.caption.monospaced()).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading).padding()
+        }
+        .navigationTitle("Launch before")
+        .toolbar { if !text.isEmpty { ShareLink(item: url) } }
     }
 }

@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 int lxl_trace;
+int lxl_log_exec;   /* LXL_LOG_EXEC (the app): every program started, and every request to the debugger */
 size_t lxl_page;
 char lxl_exe[4096];
 
@@ -457,6 +458,7 @@ static struct { long pid; void *mem; } spawned[512];   /* what each start keeps 
 static pthread_mutex_t spawn_lk = PTHREAD_MUTEX_INITIALIZER;
 
 int lxl_session_open(const char *root) {
+    if (getenv("LXL_LOG_EXEC")) lxl_log_exec = 1;
     if (session_on) return 0;
     lxl_page = (size_t)getpagesize();
     crash_handlers();
