@@ -16,10 +16,42 @@ apt_install() {
   # finish an install that was interrupted (e.g. the app was closed while installing)
   dpkg --configure -a >/dev/null 2>&1 || dpkg --configure -a
   apt-get install -y -f >/dev/null 2>&1 || true
-  if [ -z "$(find /var/lib/apt/lists -maxdepth 1 -name '*Packages*' -mmin -1440 2>/dev/null | head -1)" ]; then
-    apt-get update
+  # (the lists' own times are the server's, often weeks old: a stamp of ours says when they were last updated)
+  local fresh=1
+  if [ -z "$(find /var/lib/apt/lists -maxdepth 1 -name '*Packages*' 2>/dev/null | head -1)" ] ||
+     [ -z "$(find /var/lib/apt/lists -maxdepth 1 -name .polyglot-updated -mmin -1440 2>/dev/null)" ]; then
+    apt_update
+    fresh=0
   fi
-  apt-get install -y --no-install-recommends "$@"
+  local log=/tmp/polyglot-apt-install.log rc
+  apt-get install -y --no-install-recommends "$@" 2>&1 | tee "$log" && return 0
+  rc=${PIPESTATUS[0]}
+  # lists from earlier today can name packages the mirror has replaced since: update them and try once more
+  if [ "$fresh" = 1 ] && grep -qE "404 +Not Found|Unable to fetch some archives|Unable to locate package|has no installation candidate" "$log"; then
+    apt_update
+    apt-get install -y --no-install-recommends "$@"
+  else
+    return "$rc"
+  fi
+}
+
+# apt_update: refreshes the package lists. Lists apt cannot use (expired, not valid yet, broken: what an update
+# that was cut off can leave) are removed and fetched again once. Fails with apt's exit code.
+apt_update() {
+  local log=/tmp/polyglot-apt-update.log rc
+  rm -f /var/lib/apt/lists/.polyglot-updated
+  apt-get update 2>&1 | tee "$log" && ! grep -q "^E: " "$log" && { touch /var/lib/apt/lists/.polyglot-updated; return 0; }
+  rc=${PIPESTATUS[0]}; [ "$rc" = 0 ] && rc=100
+  grep -qE "is expired|is not valid yet|Hash Sum mismatch|unexpected size|isn't valid|NOSPLIT" "$log" || return "$rc"
+  echo "==> the package lists could not be used: fetching them again from scratch"
+  rm -rf /var/lib/apt/lists/*
+  apt-get update 2>&1 | tee "$log" && ! grep -q "^E: " "$log" && { touch /var/lib/apt/lists/.polyglot-updated; return 0; }
+  rc=${PIPESTATUS[0]}; [ "$rc" = 0 ] && rc=100
+  if grep -qE "is expired|is not valid yet" "$log"; then
+    echo "==> Debian's package lists still look expired or not valid yet. Linux sees the time as" \
+         "$(date -u '+%Y-%m-%d %H:%M UTC'): if that is not now, the device's date and time are off."
+  fi
+  return "$rc"
 }
 
 # apt_remove pkg... : removes packages and what only they needed

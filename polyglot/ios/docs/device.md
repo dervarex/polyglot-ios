@@ -49,14 +49,16 @@ instructions rewritten), so it is no longer the signed file. In TXM mode (`code_
 
 What to expect, and what to report back:
 - Open Polyglot through StikDebug as always. Settings shows "Prepared at launch" (MB, spans, seconds) and
-  "Debugger" (let go). With an empty plan expect about 150-250 MB and well under a second (Mac and qemu:
-  0.03-0.5 s; the iPad prepares ~480 MB/s, plus one debugger round trip per region).
+  "Debugger" (let go). With an empty plan (the first launches) about 270 MB in about 355 regions, which should
+  take 2-3 s on the iPad (an estimate: ~5-7 ms per debugger round trip, one per region, and ~480 MB/s; the Mac
+  needs 0.1 s). Later launches prepare only what was used in the last 10 (unused guesses go after 2).
 - When something was missing, a banner asks for a relaunch: close Polyglot completely (app switcher), open it
   through StikDebug again. An install that hit it continues by itself after the relaunch.
-- Expected relaunches (Mac CI, plan from empty): Debian setup 0-1, the build tools 1, Java 1 (its JIT code
-  cache is learned in the first run), Rust 1-2 (rustup, then rustc with clang for linking), C with cmake 1.
-  More than 3 for one install is a bug: the lxl log (Settings) and `Application Support/Linux/lxl-plan.txt`
-  tell what was missing.
+- Expected relaunches: 1 to 3 the first time for each install or toolchain (Mac CI from an empty plan, where
+  every step is a launch of its own: Debian setup 1, build tools 1-3, the JDK 1-3, Rust 1, then the first
+  `cargo clippy` 2 and the first maven test 1-2). In the app one launch covers many steps, so fewer. More than 3
+  for one thing is a bug: the lxl log (Settings) and `Application Support/Linux/lxl-plan.txt` say what was
+  missing.
 - A crash with SIGTRAP (signal 5) at `brk` must not happen any more: after the launch lxl never asks the
   debugger. If it does, that is a bug.
 

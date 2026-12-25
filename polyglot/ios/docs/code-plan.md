@@ -195,3 +195,8 @@ program. The plan is already written by then (it is saved at the miss).
 - **The e2e is one launch per step**, so a plan ages about 50 times faster than in the app: dpkg-deb, last used
   in the base install, was gone 30 steps later at the JDK install (one more relaunch). In the app a launch is an
   app start; after 10 starts without an install the first install needs one relaunch.
+
+### Result (2026-12-25, commit 5f4c4be)
+Mac e2e with `--plan --only rust,java,c,python,bash`, from an empty plan: all 46 steps pass, 13 relaunches in
+all (install base 1, build tools 1, C 2, JDK 2, maven build 1, maven test 1, Python 1, Rust 1, clippy 1,
+cargo test 1, the Rust language server 1). Each step is a launch there, so the app needs fewer.
