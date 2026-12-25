@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 #include <TargetConditionals.h>
 
@@ -96,7 +97,14 @@ static void hook(const char *line) {
     pthread_mutex_lock(&log_lock);
     void (*h)(const char *) = log_handler;
     if (!h && nearly < 200) early[nearly++] = strdup(line);
-    if (log_file) { fputs(line, log_file); fputc('\n', log_file); fflush(log_file); }
+    if (log_file) {   /* with the time of day: shows how long a step stood still */
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        struct tm tm;
+        localtime_r(&ts.tv_sec, &tm);
+        fprintf(log_file, "%02d:%02d:%02d.%03ld %s\n", tm.tm_hour, tm.tm_min, tm.tm_sec, ts.tv_nsec / 1000000, line);
+        fflush(log_file);
+    }
     pthread_mutex_unlock(&log_lock);
     if (h) h(line);
 }

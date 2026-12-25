@@ -257,7 +257,10 @@ static uint8_t *region(uint8_t *at, size_t size, uint8_t **alias, int fake) {
     if (fake && rx && rw)   /* like the debugger: one byte into every page */
         for (size_t o = 0; o < size; o += 16384) ((volatile uint8_t *)rw)[o] = 0x69;
     clock_gettime(CLOCK_MONOTONIC, &t1);
-    txm_seconds += (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
+    double took = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
+    txm_seconds += took;
+    if (!fake && took > 0.5)   /* (usually ~15 ms; the whole app stands still while the debugger works) */
+        lxl_log("the debugger took %.1f s for %zu KB of code memory at %p", took, size >> 10, rx ? (void *)rx : (void *)at);
     if (!rx || !rw) return NULL;   /* (an RX region without alias is useless; it stays mapped) */
     if (alias) *alias = rw;
     return rx;
