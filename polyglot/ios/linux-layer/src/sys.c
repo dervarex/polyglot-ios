@@ -669,6 +669,7 @@ static long sys_munmap(uint64_t a, uint64_t len) {
         for (int i = 0; i < n; i++) sys_munmap(holes[i][0], holes[i][1] - holes[i][0]);
         return 0;
     }
+    jit_trim_reservations(a, a + l);
     if (code_in_arena((void *)(uintptr_t)a, l)) return 0;   /* code memory stays until the program ends */
     if (code_txm() && code_in_span((void *)(uintptr_t)a, l)) {   /* kept for the next program: reserved, not a hole */
         if (code_map_around((void *)(uintptr_t)a, l, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0) != 0) return lerr(errno);

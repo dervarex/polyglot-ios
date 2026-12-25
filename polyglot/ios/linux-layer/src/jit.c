@@ -618,6 +618,27 @@ int jit_unmap(uint64_t lo, uint64_t hi, uint64_t (*holes)[2], int max, int spare
     return n;
 }
 
+/* sys.c, after a munmap of [lo, hi) with no JIT memory in it: a no-access reservation loses that part. glibc's
+ * malloc reserves 128 MB for a thread's arena and gives back all but an aligned 64 MB at once; kept whole, a JVM's
+ * small write+exec mapping in the part given back was taken for a code cache commit, and the 128 MB went into the
+ * plan as a code cache: the next launch gave it to the next arena, whose memory then held JIT regions the host
+ * cannot write (read() into it: EFAULT; "Unable to load .../lib/modules"). */
+void jit_trim_reservations(uint64_t lo, uint64_t hi) {
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < NRESV; i++) {
+        struct resv *r = &resvs[i];
+        if (!r->hi || r->kept || lo >= r->hi || hi <= r->lo) continue;
+        if (lo <= r->lo && hi >= r->hi) { remember(r); r->hi = 0; continue; }   /* all of it */
+        if (lo > r->lo && hi < r->hi) { remember(r); r->hi = 0; continue; }     /* a hole: not a code cache */
+        if (lo <= r->lo) r->lo = hi; else r->hi = lo;                          /* its head or its tail */
+        int n = 0;
+        for (int k = 0; k < r->nuse; k++)
+            if (r->use[k][0] >= r->lo && r->use[k][1] <= r->hi) { r->use[n][0] = r->use[k][0]; r->use[n][1] = r->use[k][1]; n++; }
+        r->nuse = n;
+    }
+    pthread_mutex_unlock(&lock);
+}
+
 /* write n bytes at ea (JIT memory) through the aliases; 0: some of it is not JIT memory */
 int jit_write(uint64_t ea, const void *data, size_t n) {
     for (size_t i = 0; i < n; ) {

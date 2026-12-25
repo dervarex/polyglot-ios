@@ -172,6 +172,13 @@ program. The plan is already written by then (it is saved at the miss).
   together in JIT memory of a learning launch; the first one ends the JVM) had its memory given back, and the
   frame write crashed lxl itself (signal 7/11 "in lxl", in memset/memcpy). Now: `guest_enter` first, then the
   check, in every path back to program code and before a fault's frame is written.
+- **A malloc arena got a JVM code cache.** glibc reserves 128 MB of no-access memory for a thread's malloc arena
+  and gives all but an aligned 64 MB back at once. lxl's record of the reservation only shrank on a munmap over
+  JIT memory, so it kept all 128 MB; a JVM's write+exec mapping in the part given back counted as a code cache
+  commit in it, and the plan got a 128 MB "code cache". The next launch handed that, with its JIT regions, to the
+  next 128 MB request: a JVM thread's malloc arena, whose buffers then lay in JIT regions the host cannot write
+  (`read()` into them: EFAULT, "Unable to load .../lib/modules" in maven's forked JVM). Every munmap now trims
+  the records (`jit_trim_reservations`).
 - **The e2e is one launch per step**, so a plan ages about 50 times faster than in the app: dpkg-deb, last used
   in the base install, was gone 30 steps later at the JDK install (one more relaunch). In the app a launch is an
   app start; after 10 starts without an install the first install needs one relaunch.
