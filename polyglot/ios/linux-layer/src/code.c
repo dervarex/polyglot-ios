@@ -201,12 +201,19 @@ static int debugger_gone(void) {
  * place; else at must be our own memory (a reservation), which becomes read+exec and is prepared there. The
  * debugger's own regions cannot be replaced by other mappings afterwards (iOS: mmap MAP_FIXED over one gives
  * EPERM), so library data must never be inside one. */
-uint8_t *code_txm_region(uint8_t *at, size_t size, uint8_t **alias) {
+static uint8_t *region(uint8_t *at, size_t size, uint8_t **alias, int fake);
+uint8_t *code_txm_region(uint8_t *at, size_t size, uint8_t **alias) { return region(at, size, alias, fake_txm); }
+
+/* the same for JIT memory, in every mode: the debugger's region in TXM mode, else an RX mapping and an alias as
+ * LXL_FAKE_TXM makes them (so JIT memory behaves the same on Linux, macOS and the iPad) */
+uint8_t *code_dual_map(uint8_t *at, size_t size, uint8_t **alias) { return region(at, size, alias, txm ? fake_txm : 1); }
+
+static uint8_t *region(uint8_t *at, size_t size, uint8_t **alias, int fake) {
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     uint8_t *rx = NULL, *rw = NULL;
     int fixed = at ? MAP_FIXED : 0;
-    if (fake_txm) {
+    if (fake) {
 #ifdef __APPLE__
         void *m = mmap(at, size, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_ANON | fixed, -1, 0);
         if (m != MAP_FAILED) rx = m;
@@ -247,7 +254,7 @@ uint8_t *code_txm_region(uint8_t *at, size_t size, uint8_t **alias) {
         }
     }
 #endif
-    if (fake_txm && rx && rw)   /* like the debugger: one byte into every page */
+    if (fake && rx && rw)   /* like the debugger: one byte into every page */
         for (size_t o = 0; o < size; o += 16384) ((volatile uint8_t *)rw)[o] = 0x69;
     clock_gettime(CLOCK_MONOTONIC, &t1);
     txm_seconds += (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;

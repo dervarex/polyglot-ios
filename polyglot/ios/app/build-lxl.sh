@@ -16,7 +16,7 @@ for sdk in iphoneos iphonesimulator; do
     mkdir -p "$OUT/obj"
     FLAGS="-O2 -g -std=gnu11 -Wall -Wno-unused-parameter -DLXL_NO_MAIN -DLXL_BUILD=\"$BUILD\" -I$OUT/capstone/include"
     objs=()
-    for f in $L/src/main.c $L/src/code.c $L/src/sys.c $L/src/net.c $L/src/events.c $L/src/tty.c $L/src/path.c $L/src/mem.c $L/src/mach.c $L/src/entry.S $L/app/untar.c; do
+    for f in $L/src/main.c $L/src/code.c $L/src/sys.c $L/src/net.c $L/src/events.c $L/src/tty.c $L/src/path.c $L/src/mem.c $L/src/mach.c $L/src/jit.c $L/src/entry.S $L/app/untar.c; do
         o="$OUT/obj/$(basename "$f").o"
         $CC $FLAGS -c "$f" -o "$o"
         objs+=("$o")

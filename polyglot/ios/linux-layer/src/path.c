@@ -67,6 +67,50 @@ int path_guest_of_host(const char *host, char *out, size_t outsz) {
     return 0;
 }
 
+/* /proc files lxl writes itself (rest: the path after "/proc"; 1: out names a fresh copy in the host's temp
+ * folder). The mount table: the program's root, /proc, /dev and lxl_mount's folders, not the host's (dpkg's
+ * script for Java checks `mountpoint -q /proc`; on Apple there is no /proc at all). meminfo: rustup sizes its
+ * unpacking by it ("can't determine memory limit: sysinfo failure" without). */
+static int own_proc_file(const char *rest, char *out, size_t outsz) {
+    char name[64];
+    const char *n = rest;
+    while (*n == '/') n++;
+    size_t l = strcspn(n, "/");
+    int self = (l == 4 && !strncmp(n, "self", 4)) || (l == 11 && !strncmp(n, "thread-self", 11)) ||
+               (l > 0 && strspn(n, "0123456789") == l);
+    if (self) {   /* /proc/self/x, /proc/<pid>/x */
+        n += l;
+        while (*n == '/') n++;
+        if (strcmp(n, "mountinfo") && strcmp(n, "mounts")) return 0;
+    } else if (strcmp(n, "mounts") && strcmp(n, "meminfo")) return 0;
+    snprintf(name, sizeof name, "%s", n);
+    const char *tmp = getenv("TMPDIR");
+    char dir[4096], part[4200];
+    snprintf(dir, sizeof dir, "%s/lxl-proc-%d", tmp && *tmp ? tmp : "/tmp", (int)getpid());
+    mkdir(dir, 0700);
+    snprintf(part, sizeof part, "%s/.%s.%p", dir, name, (void *)&name);   /* (per thread: its stack address) */
+    FILE *f = fopen(part, "w");
+    if (!f) return 0;
+    if (!strcmp(name, "meminfo")) {
+        unsigned long long kb = (unsigned long long)(lxl_ram_bytes() >> 10), avail = kb / 2;   /* (as sysinfo says) */
+        fprintf(f, "MemTotal:       %8llu kB\nMemFree:        %8llu kB\nMemAvailable:   %8llu kB\n"
+                   "Buffers:               0 kB\nCached:                0 kB\nSwapCached:            0 kB\n"
+                   "SwapTotal:             0 kB\nSwapFree:              0 kB\nShmem:                 0 kB\n", kb, avail, avail);
+    } else if (!strcmp(name, "mountinfo")) {
+        fprintf(f, "1 0 0:1 / / rw,relatime - lxl root rw\n2 1 0:2 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n"
+                   "3 1 0:3 / /dev rw,nosuid,relatime - devtmpfs dev rw\n");
+        for (int i = 0; i < nmounts; i++) fprintf(f, "%d 1 0:%d / %s rw,relatime - lxl mount%d rw\n", 4 + i, 4 + i, mounts[i].guest, i);
+    } else {
+        fprintf(f, "root / lxl rw,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n"
+                   "dev /dev devtmpfs rw,nosuid,relatime 0 0\n");
+        for (int i = 0; i < nmounts; i++) fprintf(f, "mount%d %s lxl rw,relatime 0 0\n", i, mounts[i].guest);
+    }
+    fclose(f);
+    snprintf(out, outsz, "%s/%s", dir, name);
+    if (rename(part, out) != 0) { unlink(part); return 0; }
+    return 1;
+}
+
 static int passthrough(const char *g) {   /* used from the host as they are */
     return !strcmp(g, "/dev") || !strncmp(g, "/dev/", 5)
 #ifndef __APPLE__
@@ -135,6 +179,7 @@ int path_host(int dirfd, const char *gpath, char *out, size_t outsz, int follow_
         if (dl + 1 + len + 1 > sizeof done) return -LE_NAMETOOLONG;
         done[dl] = '/';
         memcpy(done + dl + 1, comp, len + 1);
+        if (!strcmp(done, "/proc") && own_proc_file(p, out, outsz)) return 0;
         if (passthrough(done)) {   /* /dev/... from the host, rest unresolved */
             snprintf(out, outsz, "%s%s", done, p);
             return 0;

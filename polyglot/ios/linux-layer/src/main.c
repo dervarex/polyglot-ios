@@ -71,7 +71,10 @@ static void where(const char *label, uint64_t a) {
 }
 
 void lxl_crash_report(int sig, uint64_t addr, uint64_t pc, uint64_t lr, uint64_t sp, const uint64_t *x, const char *how) {
-    lxl_log("program crashed: signal %d (%s), fault address %#llx%s%s%s", sig, strsignal(sig), (unsigned long long)addr,
+    static const char *const names[] = { [4] = "Illegal instruction", [5] = "Trace/breakpoint trap", [7] = "Bus error",
+                                         [8] = "Floating point exception", [11] = "Segmentation fault", [31] = "Bad system call" };
+    const char *name = sig > 0 && sig < 32 && names[sig] ? names[sig] : "?";   /* (Linux numbers, the host's may differ) */
+    lxl_log("program crashed: signal %d (%s), fault address %#llx%s%s%s", sig, name, (unsigned long long)addr,
             how ? " (" : "", how ? how : "", how ? ")" : "");
     where("pc", pc);
     where("lr", lr);
@@ -89,40 +92,75 @@ void lxl_crash_report(int sig, uint64_t addr, uint64_t pc, uint64_t lr, uint64_t
                 (unsigned long long)(i + 3 < 29 ? x[i + 3] : 0));
 }
 
+/* the fault's registers from a host signal's context, and back */
+static void fault_of(int sig, siginfo_t *si, ucontext_t *uc, struct lxl_fault *f) {
+    memset(f, 0, sizeof *f);
+    f->sig = sig;   /* Linux's numbers: the same for these, but SIGBUS (below) and SIGSYS */
+    f->code = si->si_code;
+    f->addr = (uint64_t)(uintptr_t)si->si_addr;
+#ifdef __APPLE__
+    /* Darwin: SIGBUS for an access against a page's protection, SIGSEGV for unmapped memory; Linux: SIGSEGV for
+     * both, with SEGV_ACCERR (2) or SEGV_MAPERR (1). Only misalignment (BUS_ADRALN 1) stays a SIGBUS (Linux 7). */
+    if (sig == SIGBUS) {
+        if (si->si_code == BUS_ADRALN) f->sig = 7;
+        else { f->sig = 11; f->code = 2; }
+    } else if (sig == SIGSYS) f->sig = 31;
+#endif
+#ifdef __APPLE__
+    for (int i = 0; i < 29; i++) f->x[i] = uc->uc_mcontext->__ss.__x[i];
+    f->x[29] = uc->uc_mcontext->__ss.__fp;
+    f->x[30] = uc->uc_mcontext->__ss.__lr;
+    f->sp = uc->uc_mcontext->__ss.__sp;
+    f->pc = uc->uc_mcontext->__ss.__pc;
+    f->pstate = uc->uc_mcontext->__ss.__cpsr;
+    f->v = (const uint8_t *)uc->uc_mcontext->__ns.__v;
+#else
+    for (int i = 0; i < 31; i++) f->x[i] = uc->uc_mcontext.regs[i];
+    f->sp = uc->uc_mcontext.sp;
+    f->pc = uc->uc_mcontext.pc;
+    f->pstate = uc->uc_mcontext.pstate;
+    const uint32_t *fp = (const uint32_t *)(const void *)uc->uc_mcontext.__reserved;
+    if (fp[0] == 0x46508001u) f->v = (const uint8_t *)uc->uc_mcontext.__reserved + 16;   /* fpsimd_context: vregs */
+#endif
+}
+static void fault_to(ucontext_t *uc, const struct lxl_fault *f) {
+#ifdef __APPLE__
+    for (int i = 0; i < 29; i++) uc->uc_mcontext->__ss.__x[i] = f->x[i];
+    uc->uc_mcontext->__ss.__fp = f->x[29];
+    uc->uc_mcontext->__ss.__lr = f->x[30];
+    uc->uc_mcontext->__ss.__sp = f->sp;
+    uc->uc_mcontext->__ss.__pc = f->pc;
+    uc->uc_mcontext->__ss.__cpsr = (uint32_t)f->pstate;
+#else
+    for (int i = 0; i < 31; i++) uc->uc_mcontext.regs[i] = f->x[i];
+    uc->uc_mcontext.sp = f->sp;
+    uc->uc_mcontext.pc = f->pc;
+    uc->uc_mcontext.pstate = f->pstate;
+#endif
+}
+
 static void on_crash(int sig, siginfo_t *si, void *ctx) {
     ucontext_t *uc = ctx;
-    uint64_t pc, lr, sp, x[29];
-#ifdef __APPLE__
-    pc = uc->uc_mcontext->__ss.__pc;
-    lr = uc->uc_mcontext->__ss.__lr;
-    sp = uc->uc_mcontext->__ss.__sp;
-    for (int i = 0; i < 29; i++) x[i] = uc->uc_mcontext->__ss.__x[i];
-#else
-    pc = uc->uc_mcontext.pc;
-    lr = uc->uc_mcontext.regs[30];
-    sp = uc->uc_mcontext.sp;
-    for (int i = 0; i < 29; i++) x[i] = uc->uc_mcontext.regs[i];
-#endif
-    lxl_crash_report(sig, (uint64_t)(uintptr_t)si->si_addr, pc, lr, sp, x, NULL);
+    struct lxl_fault f;
+    fault_of(sig, si, uc, &f);
+    if (lxl_fault_hook(&f)) { fault_to(uc, &f); return; }   /* (a store into JIT memory, lxl_resume_exact) */
     uint64_t hsp = lxl_host_stack();
     if (!sys_is_program_thread() || !hsp) {   /* not the program's: crash as usual */
+        lxl_crash_report(f.sig, f.addr, f.pc, f.x[30], f.sp, f.x, NULL);
         signal(sig, SIG_DFL);
         return;
     }
-    /* continue this thread in lxl_crash_exit on its host stack: the program ends, not the process */
-#ifdef __APPLE__
-    uc->uc_mcontext->__ss.__pc = (uint64_t)(uintptr_t)&lxl_crash_exit;
-    uc->uc_mcontext->__ss.__sp = hsp;
-    uc->uc_mcontext->__ss.__x[0] = (uint64_t)sig;
-    uc->uc_mcontext->__ss.__fp = 0;
-    uc->uc_mcontext->__ss.__lr = 0;
-#else
-    uc->uc_mcontext.pc = (uint64_t)(uintptr_t)&lxl_crash_exit;
-    uc->uc_mcontext.sp = hsp;
-    uc->uc_mcontext.regs[0] = (uint64_t)sig;
-    uc->uc_mcontext.regs[29] = 0;
-    uc->uc_mcontext.regs[30] = 0;
-#endif
+    /* on in sys_fault on this thread's host stack: the program's handler for it runs, or the program ends (not
+     * the process) */
+    struct lxl_fault *rec = (struct lxl_fault *)(uintptr_t)((hsp - sizeof f - 64) & ~15ull);
+    *rec = f;
+    rec->v = NULL;
+    struct lxl_fault to = f;
+    to.pc = (uint64_t)(uintptr_t)&lxl_fault_entry;
+    to.sp = (uint64_t)(uintptr_t)rec;
+    to.x[0] = (uint64_t)(uintptr_t)rec;
+    to.x[29] = to.x[30] = 0;
+    fault_to(uc, &to);
 }
 
 void lxl_thread_altstack(int on) {   /* each program thread handles its crashes on its own small stack */

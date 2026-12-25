@@ -151,6 +151,68 @@ SYM(lxl_resume):
     br      x16
 
     .p2align 4
+    .globl SYM(lxl_resume_exact)
+    .globl SYM(lxl_resume_trap)
+/* lxl_resume_exact(regs, sp, pc): like lxl_resume, but with every register as in regs, x16 and x17 too (after a
+ * fault handler: the JVM's safepoint code expects them all). The FP/SIMD registers are loaded here; then a trap,
+ * whose handler (main.c, mach.c: lxl_fault_hook) sets the general registers, sp and pc all at once. */
+SYM(lxl_resume_exact):
+    add     x9, x0, #288
+    ldp     q0, q1, [x9, #0]
+    ldp     q2, q3, [x9, #32]
+    ldp     q4, q5, [x9, #64]
+    ldp     q6, q7, [x9, #96]
+    ldp     q8, q9, [x9, #128]
+    ldp     q10, q11, [x9, #160]
+    ldp     q12, q13, [x9, #192]
+    ldp     q14, q15, [x9, #224]
+    ldp     q16, q17, [x9, #256]
+    ldp     q18, q19, [x9, #288]
+    ldp     q20, q21, [x9, #320]
+    ldp     q22, q23, [x9, #352]
+    ldp     q24, q25, [x9, #384]
+    ldp     q26, q27, [x9, #416]
+    ldp     q28, q29, [x9, #448]
+    ldp     q30, q31, [x9, #480]
+    ldp     x9, x10, [x0, #256]
+    msr     fpsr, x9
+    msr     fpcr, x10
+SYM(lxl_resume_trap):
+    udf     #0x6c78
+
+    .p2align 4
+    .globl SYM(lxl_fault_entry)
+/* A program thread's fault, sent here on its host stack (main.c, mach.c) with x0 = the fault record (its general
+ * registers) just above sp. Its FP/SIMD registers are still the program's: saved here, then sys_fault(f, regs). */
+SYM(lxl_fault_entry):
+    sub     sp, sp, #800
+    mrs     x9, fpsr
+    mrs     x10, fpcr
+    stp     x9, x10, [sp, #256]
+    add     x9, sp, #288
+    stp     q0, q1, [x9, #0]
+    stp     q2, q3, [x9, #32]
+    stp     q4, q5, [x9, #64]
+    stp     q6, q7, [x9, #96]
+    stp     q8, q9, [x9, #128]
+    stp     q10, q11, [x9, #160]
+    stp     q12, q13, [x9, #192]
+    stp     q14, q15, [x9, #224]
+    stp     q16, q17, [x9, #256]
+    stp     q18, q19, [x9, #288]
+    stp     q20, q21, [x9, #320]
+    stp     q22, q23, [x9, #352]
+    stp     q24, q25, [x9, #384]
+    stp     q26, q27, [x9, #416]
+    stp     q28, q29, [x9, #448]
+    stp     q30, q31, [x9, #480]
+    mov     x1, sp
+    mov     x29, #0
+    mov     x30, #0
+    bl      SYM(sys_fault)
+    brk     #0                    /* (sys_fault does not come back) */
+
+    .p2align 4
     .globl SYM(lxl_sigtramp)
 /* Where a signal handler returns to (its x30): rt_sigreturn, entered like a stub enters a system call. */
 SYM(lxl_sigtramp):

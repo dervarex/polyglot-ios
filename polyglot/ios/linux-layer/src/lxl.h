@@ -42,6 +42,23 @@ uint8_t *code_txm_region(uint8_t *at, size_t size, uint8_t **alias);   /* execut
 struct code_txm_stats { long regions, brks, reused; uint64_t lo, hi, bytes, pool_size, pool_used; };
 void code_txm_stats(struct code_txm_stats *t);
 int code_in_arena(const void *p, size_t len);
+uint8_t *code_dual_map(uint8_t *at, size_t size, uint8_t **alias);   /* RX at at (or anywhere) + RW alias, in any mode */
+
+/* jit.c: write+exec memory for programs that generate code (the JVM) */
+struct lxl_fault { int sig, code; uint64_t addr; uint64_t x[31], sp, pc, pstate; const uint8_t *v; /* q0..q31 or NULL */
+                   const char *how; };
+uint64_t lxl_ram_bytes(void);              /* sys.c: the machine's memory (sysinfo, /proc/meminfo) */
+int lxl_fault_hook(struct lxl_fault *f);   /* jit.c: faults lxl handles itself (resume trap, JIT stores); 1: f changed */
+void lxl_fault_entry(void);                /* entry.S: x0 = fault record on the host stack -> sys_fault */
+_Noreturn void sys_fault(struct lxl_fault *f, struct regs *g);   /* sys.c: the program's handler, or it ends */
+_Noreturn void lxl_resume_exact(struct regs *r, uint64_t sp, uint64_t pc);   /* entry.S: every register */
+extern char lxl_resume_trap[];
+uint64_t jit_map(uint64_t addr, size_t len, int fixed);   /* 0: failed */
+int jit_overlaps(uint64_t lo, uint64_t hi);
+void jit_unmap(uint64_t lo, uint64_t hi);
+void jit_release_mm(int owner);                            /* -1: all */
+int jit_fault(struct lxl_fault *f);                        /* 1: a store into a JIT region, done */
+void jit_stats(long *stores, long *zva);
 int code_map_file(uint8_t *addr, size_t mlen, int fd, uint64_t off, size_t filelen, const char *name, int prot);
 void code_reset(int release);         /* session ended: everything */
 void code_release_mm(int owner);     /* one memory space is given back */

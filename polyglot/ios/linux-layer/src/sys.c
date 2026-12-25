@@ -340,6 +340,7 @@ static void mm_check(struct mm *m) {
     pthread_mutex_unlock(&plock);
     if (!go) return;
     code_release_mm(m->id);
+    jit_release_mm(m->id);
     uint64_t b = mem_release(m->id);
     if (lxl_trace) lxl_log("memory space %d given back (%llu MB)", m->id, (unsigned long long)(b >> 20));
 }
@@ -657,6 +658,7 @@ long lxl_read_all(int fd, uint8_t *dst, size_t len, off_t off) {
 
 static long sys_munmap(uint64_t a, uint64_t len) {
     size_t l = round_up(len, lxl_page);
+    if (jit_overlaps(a, a + l)) { jit_unmap(a, a + l); return 0; }   /* JIT memory: whole regions only (jit.c) */
     if (code_in_arena((void *)(uintptr_t)a, l)) return 0;   /* code memory stays until the program ends */
     if (code_txm() && code_in_span((void *)(uintptr_t)a, l)) {   /* kept for the next program: reserved, not a hole */
         if (code_map_around((void *)(uintptr_t)a, l, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0) != 0) return lerr(errno);
@@ -678,6 +680,14 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int lflags, int fd, 
     if (lflags & LMAP_NORESERVE) flags |= MAP_NORESERVE;
     int noreplace = (lflags & LMAP_FIXED_NOREPLACE) && !(lflags & LMAP_FIXED);
     size_t mlen = round_up(len, lxl_page);
+    if (fd < 0 && (prot & PROT_EXEC) && (prot & PROT_WRITE) && !(flags & MAP_SHARED)) {
+        /* anonymous write+exec memory (the JVM's code cache): a JIT region, executable here and written through an
+         * alias; the program's stores into it fault and are done by jit_fault */
+        uint64_t r = jit_map(addr, mlen, (flags & MAP_FIXED) != 0);
+        if (lxl_trace) lxl_log("mmap %#llx len %#llx write+exec -> JIT region %#llx", (unsigned long long)addr, (unsigned long long)len, (unsigned long long)r);
+        return r ? (long)r : -LE_NOMEM;
+    }
+    if ((flags & MAP_FIXED) && jit_overlaps(addr, addr + mlen)) jit_unmap(addr, addr + mlen);   /* (mapped over) */
     /* a library's span: its first mapping, or the PROT_NONE reservation ld.so makes right after reading an
      * ELF header, for libraries with segments aligned to more than a page; also any other code from a file */
     int elf0 = !(flags & MAP_FIXED) && !noreplace &&
@@ -930,7 +940,7 @@ static long sys_uname(struct l_utsname *u) {
     return 0;
 }
 
-static uint64_t ram_bytes(void) {
+uint64_t lxl_ram_bytes(void) {
 #ifdef __APPLE__
     uint64_t m = 0; size_t n = sizeof m;
     sysctlbyname("hw.memsize", &m, &n, NULL, 0);
@@ -945,7 +955,7 @@ static long sys_sysinfo(struct l_sysinfo *s) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     s->uptime = t.tv_sec;
-    s->totalram = ram_bytes();
+    s->totalram = lxl_ram_bytes();
     s->freeram = s->totalram / 2;
     s->procs = 1;
     s->mem_unit = 1;
@@ -1875,6 +1885,7 @@ static long sys_sigsuspend(const uint64_t *mask) {
 
 /* run the handler of a pending signal (end of a system call: r is its frame, r->x[0] its result); returns if none */
 static _Noreturn void resume_program(struct regs *g, uint64_t sp, uint64_t pc);
+static _Noreturn void resume_exact(struct regs *g, uint64_t sp, uint64_t pc);
 static void deliver(struct regs *r) {
     for (;;) {
         pthread_mutex_lock(&plock);
@@ -1961,8 +1972,9 @@ static long sys_sigreturn(struct regs *r) {
         pair[0] = g.x[16];
         pair[1] = g.x[30];
         sp -= 16;
+        resume_program(&g, sp, pc);
     }
-    resume_program(&g, sp, pc);
+    resume_exact(&g, sp, pc);   /* a fault's frame, or the handler moved pc: every register as in the frame */
 }
 
 static _Noreturn void resume_program(struct regs *g, uint64_t sp, uint64_t pc) {
@@ -1970,6 +1982,77 @@ static _Noreturn void resume_program(struct regs *g, uint64_t sp, uint64_t pc) {
     if (stopped()) quit_thread();
     guest_enter();
     lxl_resume(g, sp, pc);
+}
+static _Noreturn void resume_exact(struct regs *g, uint64_t sp, uint64_t pc) {
+    sys_out();
+    if (stopped()) quit_thread();
+    guest_enter();
+    lxl_resume_exact(g, sp, pc);
+}
+
+/* A fault in a program thread (main.c, mach.c sent it here on its host stack; f: its registers, g: its FP/SIMD
+ * registers). In program code with a handler for the signal (the JVM: null checks, safepoint polls, stack
+ * banging), the handler runs with a Linux signal frame: siginfo with the address, ucontext with every register;
+ * rt_sigreturn then continues where the handler says, with every register as the frame has it. Else the program
+ * ends with a crash report, as before. */
+_Noreturn void sys_fault(struct lxl_fault *f, struct regs *g) {
+    int in_program = me && __atomic_load_n(&my_thr.state, __ATOMIC_SEQ_CST) == T_GUEST;
+    guest_leave();
+    if (stopped()) quit_thread();
+    int sig = f->sig;
+    uint64_t bit = sig >= 1 && sig <= 64 ? 1ull << (sig - 1) : 0;
+    struct lsigact a;
+    memset(&a, 0, sizeof a);
+    if (in_program) {
+        sys_in(-1, f->x);
+        pthread_mutex_lock(&plock);
+        a = me->act[sig];
+        if (a.handler > 1 && !(my_thr.blocked & bit) && (a.flags & LSA_RESETHAND)) me->act[sig].handler = 0;
+        pthread_mutex_unlock(&plock);
+    }
+    if (!in_program || a.handler <= 1 || (my_thr.blocked & bit)) {
+        lxl_crash_report(sig, f->addr, f->pc, f->x[30], f->sp, f->x, in_program ? f->how : "in lxl");
+        lxl_crash_exit(sig);
+    }
+    static __thread struct regs h;
+    h = *g;
+    for (int i = 0; i < 31; i++) h.x[i] = f->x[i];
+    h.x[18] = lxl_get_guest_x18();   /* (the real x18 is not the program's) */
+    h.nzcv = f->pstate & 0xF0000000ull;
+    uint64_t sp = f->sp, base = sp;
+    int on_alt = my_thr.ss_size && sp > my_thr.ss_sp && sp <= my_thr.ss_sp + my_thr.ss_size;
+    if ((a.flags & LSA_ONSTACK) && my_thr.ss_size && !(my_thr.ss_flags & 2) && !on_alt) base = my_thr.ss_sp + my_thr.ss_size;
+    struct l_sigframe *fr = (struct l_sigframe *)(uintptr_t)((base - sizeof(struct l_sigframe)) & ~15ull);
+    memset(fr, 0, sizeof *fr);
+    fr->info.signo = sig;
+    fr->info.code = f->code;
+    memcpy(&fr->info.pid, &f->addr, 8);   /* si_addr (offset 16) */
+    fr->uc.stack.sp = my_thr.ss_sp;
+    fr->uc.stack.size = my_thr.ss_size;
+    fr->uc.stack.flags = my_thr.ss_size ? (on_alt ? 1 : 0) : 2;
+    fr->uc.sigmask = my_thr.blocked;
+    fr->uc.mc.fault_address = f->addr;
+    for (int i = 0; i < 31; i++) fr->uc.mc.regs[i] = h.x[i];
+    fr->uc.mc.sp = sp;
+    fr->uc.mc.pc = f->pc;
+    fr->uc.mc.pstate = f->pstate;
+    uint32_t *fp = (uint32_t *)fr->uc.mc.reserved;   /* fpsimd_context, then the end marker */
+    fp[0] = 0x46508001u;
+    fp[1] = 528;
+    fp[2] = (uint32_t)h.fpsr;
+    fp[3] = (uint32_t)h.fpcr;
+    memcpy(fr->uc.mc.reserved + 16, h.q, 512);
+    fr->fp = h.x[29];
+    fr->lr = f->pc;   /* (lxl.magic 0: rt_sigreturn restores every register exactly) */
+    my_thr.blocked |= (a.mask | ((a.flags & LSA_NODEFER) ? 0 : bit)) & ~UNBLOCKABLE;
+    h.x[0] = (uint64_t)sig;
+    h.x[1] = (uint64_t)(uintptr_t)&fr->info;
+    h.x[2] = (uint64_t)(uintptr_t)&fr->uc;
+    h.x[29] = (uint64_t)(uintptr_t)&fr->fp;
+    h.x[30] = (a.flags & LSA_RESTORER) && a.restorer ? a.restorer : (uint64_t)(uintptr_t)&lxl_sigtramp;
+    if (lxl_trace) lxl_log("[%d] fault: signal %d at %#llx (address %#llx): handler %#llx", me->pid, sig,
+                           (unsigned long long)f->pc, (unsigned long long)f->addr, (unsigned long long)a.handler);
+    resume_program(&h, (uint64_t)(uintptr_t)fr, a.handler);
 }
 
 /* ---- app sessions: processes started by lxl_spawn (main.c), each its own session and process group ---- */
@@ -2429,6 +2512,7 @@ int sys_release_program(void) {
     for (struct mm *m = mms, *n; m; m = n) { n = m->next; m->released = 1; }
     pthread_mutex_unlock(&plock);
     code_reset(1);   /* code regions one by one first (on iOS a debugger region may refuse a bigger munmap) */
+    jit_release_mm(-1);
     uint64_t bytes = mem_release_all();
     if (lxl_trace) lxl_log("gave back %llu MB", (unsigned long long)(bytes >> 20));
     return 0;

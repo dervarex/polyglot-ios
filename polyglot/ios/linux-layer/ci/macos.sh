@@ -54,7 +54,7 @@ $ZIG -o "$ROOT/root/hello" test/hello.c && $ZIG -o "$ROOT/root/threads" test/thr
     $ZIG -o "$ROOT/root/net" test/net.c && $ZIG -o "$ROOT/root/misc" test/misc.c && $ZIG -o "$ROOT/root/alarm" test/alarm.c &&
     $ZIG -o "$ROOT/root/execsig" test/execsig.c && $ZIG -o "$ROOT/root/sleepabs" test/sleepabs.c &&
     $ZIG -o "$ROOT/root/epollet" test/epollet.c -lpthread && $ZIG -o "$ROOT/root/forkepoll" test/forkepoll.c -lpthread &&
-    $ZIG -o "$ROOT/root/x18" test/x18.c &&
+    $ZIG -o "$ROOT/root/x18" test/x18.c && $ZIG -o "$ROOT/root/jit" test/jit.c -lpthread && $ZIG -o "$ROOT/root/fault" test/fault.c &&
     $ZIG -o "$ROOT/usr/local/bin/cc" tools/cc.c || res "test programs failed to build"
 mkdir -p "$ROOT/root/hello-rs"
 cat > "$ROOT/root/hello-rs/main.rs" <<'RS'
@@ -87,7 +87,7 @@ grep -q '^spawn: ok' "$OUT/spawn.txt" && res "spawn output ok" || res "spawn out
 run forkstress 120 build/lxl --root $ROOT --timeout 100 -- /root/forkstress
 grep -q '^forkstress: ok' "$OUT/forkstress.txt" && res "forkstress output ok" || res "forkstress output WRONG"
 # small system-call tests (each one prints ok or FAIL per check)
-for t in misc alarm execsig sleepabs epollet forkepoll x18; do
+for t in misc alarm execsig sleepabs epollet forkepoll x18 jit fault; do
     run $t 60 build/lxl --root $ROOT --timeout 50 -- /root/$t
     grep -q "^$t: .*ok" "$OUT/$t.txt" && ! grep -q FAIL "$OUT/$t.txt" && res "$t output ok" || res "$t output WRONG"
 done

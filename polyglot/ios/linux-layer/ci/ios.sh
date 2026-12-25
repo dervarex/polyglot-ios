@@ -15,7 +15,7 @@ BUILD=${LXL_BUILD:-dev}
 FLAGS="-O2 -g -std=gnu11 -Wall -Wextra -Wno-unused-parameter -DLXL_NO_MAIN -DLXL_BUILD=\"$BUILD\" -I$OUT/capstone-ios/include"
 mkdir -p "$OUT/obj"
 OBJS=() FAILED=0
-for f in app/main.m app/tests.c app/untar.c src/main.c src/code.c src/sys.c src/net.c src/events.c src/tty.c src/path.c src/mem.c src/mach.c src/entry.S; do
+for f in app/main.m app/tests.c app/untar.c src/main.c src/code.c src/sys.c src/net.c src/events.c src/tty.c src/path.c src/mem.c src/mach.c src/jit.c src/entry.S; do
     o="$OUT/obj/$(basename "$f").o"
     extra=; [[ $f == *.m ]] && extra=-fobjc-arc
     $CC $FLAGS $extra -c "$f" -o "$o" || { echo "FAILED: $f"; FAILED=1; }   # every file, so one run shows all errors

@@ -4,7 +4,7 @@
  * only if nobody handles it does it become a signal. Under StikDebug's universal.js a fault that reaches the
  * debugger stalls the app for ~134 s and the debugger leaves (iPad, lxl 6ecd848: a null write in a Linux
  * program). So every program thread gets its own exception port, served here: the crash is reported and the
- * thread goes on in lxl_crash_exit on its host stack, as the signal handler does without a debugger.
+ * thread goes on in sys_fault on its host stack (the program's handler, or a crash report), as without a debugger.
  * Breakpoints are not caught: lxl's own brk #0xf00d is the debugger's. */
 #include "lxl.h"
 #include <stdint.h>
@@ -54,12 +54,20 @@ static int find(mach_port_t t) {
     return -1;
 }
 
-static int signal_of(exception_type_t e, int64_t code0) {
+/* the Linux signal number and si_code: an access to unmapped memory or against its protection is SIGSEGV
+ * (MAPERR 1, ACCERR 2) as on Linux (the JVM's polls and guard pages rely on that), misalignment SIGBUS (7) */
+static int signal_of(exception_type_t e, int64_t code0, int *code) {
+    *code = 1;
     switch (e) {
-    case EXC_BAD_ACCESS: return code0 == KERN_INVALID_ADDRESS ? SIGSEGV : SIGBUS;
-    case EXC_BAD_INSTRUCTION: return SIGILL;
-    case EXC_ARITHMETIC: return SIGFPE;
-    default: return SIGSEGV;
+    case EXC_BAD_ACCESS:
+        if (code0 == KERN_INVALID_ADDRESS) return 11;
+        if (code0 == 0x101) return 7;   /* EXC_ARM_DA_ALIGN: BUS_ADRALN */
+        *code = 2;
+        return 11;
+    case EXC_BAD_INSTRUCTION: return 4;
+    case EXC_ARITHMETIC: return 8;
+    case EXC_BREAKPOINT: return 5;
+    default: return 11;
     }
 }
 
@@ -77,15 +85,43 @@ static int handle(struct exc_request *rq, arm_thread_state64_t *st) {
         st->__pc = st->__lr;
         return 1;
     }
-    if (!hsp) return 0;
-    int sig = signal_of(rq->exception, rq->code_count > 0 ? rq->code[0] : 0);
+    int code;
+    int sig = signal_of(rq->exception, rq->code_count > 0 ? rq->code[0] : 0, &code);
     uint64_t addr = rq->code_count > 1 ? (uint64_t)rq->code[1] : 0;
-    uint64_t x[29];
-    for (int k = 0; k < 29; k++) x[k] = st->__x[k];
-    lxl_crash_report(sig, addr, pc, st->__lr, st->__sp, x, "caught before the debugger");
-    st->__pc = (uint64_t)(uintptr_t)&lxl_crash_exit;
-    st->__sp = hsp;
-    st->__x[0] = (uint64_t)sig;
+    struct lxl_fault f;
+    {   /* faults lxl handles itself (jit.c: a store into JIT memory, lxl_resume_exact) */
+        memset(&f, 0, sizeof f);
+        f.sig = sig;
+        f.code = code;
+        f.addr = addr;
+        for (int k = 0; k < 29; k++) f.x[k] = st->__x[k];
+        f.x[29] = st->__fp;
+        f.x[30] = st->__lr;
+        f.sp = st->__sp;
+        f.pc = pc;
+        f.pstate = st->__cpsr;
+        arm_neon_state64_t ns;
+        mach_msg_type_number_t nc = ARM_NEON_STATE64_COUNT;
+        if (thread_get_state(rq->thread.name, ARM_NEON_STATE64, (thread_state_t)&ns, &nc) == KERN_SUCCESS) f.v = (const uint8_t *)ns.__v;
+        if (lxl_fault_hook(&f)) {
+            for (int k = 0; k < 29; k++) st->__x[k] = f.x[k];
+            st->__fp = f.x[29];
+            st->__lr = f.x[30];
+            st->__sp = f.sp;
+            st->__pc = f.pc;
+            st->__cpsr = (uint32_t)f.pstate;
+            return 1;
+        }
+    }
+    if (!hsp) return 0;
+    /* on in sys_fault on the thread's host stack: the program's handler for it runs, or the program ends */
+    struct lxl_fault *rec = (struct lxl_fault *)(uintptr_t)((hsp - sizeof f - 64) & ~15ull);
+    *rec = f;
+    rec->v = NULL;
+    rec->how = "caught before the debugger";
+    st->__pc = (uint64_t)(uintptr_t)&lxl_fault_entry;
+    st->__sp = (uint64_t)(uintptr_t)rec;
+    st->__x[0] = (uint64_t)(uintptr_t)rec;
     st->__fp = 0;
     st->__lr = 0;
     __atomic_add_fetch(&n_caught, 1, __ATOMIC_SEQ_CST);
