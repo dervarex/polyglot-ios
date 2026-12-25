@@ -66,6 +66,12 @@ cannot be prepared by a script that has already detached."
      was too little for librustc_driver.
    - Programs and ld.so are loaded by lxl's own loader, which reserves just the image; libraries by glibc's,
      which reserves an alignment more. A prediction uses the right one, or the file never gets its span back.
+   - A miss of a file that has a span already is another copy running at once: its libraries whose every copy
+     is in use now get one more too (clippy-driver runs rustc with librustc_driver and LLVM loaded: learning
+     one copy a relaunch took four).
+   - A program that missed brings the other programs of its directory when there are at most 32 entries (a
+     toolchain's `bin`: cargo, cargo-clippy, clippy-driver, rustc...; never `/usr/bin`). `cargo clippy` from an
+     empty plan: 2 relaunches (was 4).
    - What the loading program needs next (the closure) leaves out libraries that have a span already: a
      program that loaded LLVM and then missed a small library would otherwise ask for a second LLVM.
    - A stub shortage after the detach ("needs more stub memory than was prepared at launch") counts as a miss:

@@ -24,6 +24,7 @@
 #include <capstone/capstone.h>
 #include "linux_abi.h"
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -682,6 +683,7 @@ out:
 }
 
 static int any_span_of(const char *gpath);
+static int free_span_of(const char *gpath);
 static uint64_t code_of(const char *gpath) {   /* bytes of code in a file (0: unknown) */
     char host[4096];
     struct layout L;
@@ -715,11 +717,16 @@ static void want(const char *gpath, int self) {   /* self = 0: only what gpath n
     char (*q)[256] = calloc(64, sizeof *q);
     if (!q) return;
     int nq = 0, head = 0;
+    /* (a file that has a span missed: another copy of it runs at once, so of its libraries too; those with every
+     * copy in use now get one more: clippy-driver runs rustc while it has librustc_driver and LLVM loaded, and
+     * learning one copy per relaunch took four) */
+    int copy = self && any_span_of(gpath);
     snprintf(q[nq++], 256, "%s", gpath);
     while (head < nq && nwanted < 256) {
         char g[256];
         snprintf(g, sizeof g, "%s", q[head++]);
-        if (head > 1 && (is_wanted(g) || any_span_of(g))) continue;   /* (a library this program has loaded already: not again) */
+        /* (a library this program has loaded already: not again, unless it is a copy all of whose spans are in use) */
+        if (head > 1 && (is_wanted(g) || (any_span_of(g) && !(copy && !free_span_of(g))))) continue;
         /* (each miss is a copy running at once, up to 8; of a big file such as LLVM one more a launch: a script
          * that runs the compiler again and again would otherwise ask for a copy each time) */
         if (head == 1 && self && times_wanted(g) >= (code_of(g) >= (16u << 20) ? 1 : 8)) continue;
@@ -737,12 +744,42 @@ static void want(const char *gpath, int self) {   /* self = 0: only what gpath n
 static __thread char loading[256];   /* the program this thread starts (lxl_exec_image) */
 void code_loading(const char *gpath) { snprintf(loading, sizeof loading, "%s", gpath); }
 
+/* a program that missed: the other programs next to it too, when they are few (a toolchain's bin: cargo runs
+ * cargo-clippy, that clippy-driver, that rustc; each found missing in turn cost a relaunch), never /usr/bin */
+static int loaded_by_lxl(const char *gpath);
+static void want_siblings(const char *gpath) {
+    const char *slash = strrchr(gpath, '/');
+    char dir[256], host[4096];
+    if (!slash || slash == gpath || (size_t)(slash - gpath) >= sizeof dir || !loaded_by_lxl(gpath)) return;
+    memcpy(dir, gpath, (size_t)(slash - gpath));
+    dir[slash - gpath] = 0;
+    if (path_host(L_AT_FDCWD, dir, host, sizeof host, 1) != 0) return;
+    DIR *d = opendir(host);
+    if (!d) return;
+    char names[32][128];
+    int n = 0, many = 0;
+    struct dirent *de;
+    while ((de = readdir(d))) {
+        if (de->d_name[0] == '.') continue;
+        if (n == 32) { many = 1; break; }
+        if (strlen(de->d_name) < sizeof names[0]) snprintf(names[n++], sizeof names[0], "%s", de->d_name);
+    }
+    closedir(d);
+    if (many) return;
+    for (int i = 0; i < n && nwanted < 256; i++) {
+        char g[256];
+        if (snprintf(g, sizeof g, "%s/%s", dir, names[i]) >= (int)sizeof g || !strcmp(g, gpath)) continue;
+        if (is_wanted(g) || any_span_of(g) || !loaded_by_lxl(g) || !strncmp(names[i], "ld-linux", 8)) continue;
+        want(g, 1);
+    }
+}
+
 static void missing(int fd) {
     char g[256];
     fd_guest(fd, g, sizeof g);
     n_missing++;
     lxl_log("%s needs code memory that was not prepared at launch (relaunch through StikDebug: then it is)", g[0] ? g : "a program");
-    if (g[0]) want(g, 1);
+    if (g[0]) { want(g, 1); want_siblings(g); }
     if (loading[0] && strcmp(loading, g)) want(loading, 0);   /* (and its libraries: ld.so would load them next) */
     plan_dirty = save_soon = 1;
 }
@@ -792,6 +829,12 @@ static int any_span_of(const char *gpath) {
     uint64_t k[3];
     if (!path_key(gpath, k)) return 1;   /* (gone again: a test program of a configure script) */
     for (int i = 0; i < nspans; i++) if (!memcmp(spans[i].key, k, sizeof k)) return 1;
+    return 0;
+}
+static int free_span_of(const char *gpath) {   /* a span of gpath that no program uses now */
+    uint64_t k[3];
+    if (!path_key(gpath, k)) return 1;
+    for (int i = 0; i < nspans; i++) if (!spans[i].in_use && !memcmp(spans[i].key, k, sizeof k)) return 1;
     return 0;
 }
 static void guess_new(void) {   /* (with lk) */
@@ -2039,7 +2082,8 @@ static int loaded_by_lxl(const char *gpath) {
     if (fd < 0) return 0;
     Elf64_Ehdr eh;
     Elf64_Phdr ph[64];
-    if (pread(fd, &eh, sizeof eh, 0) == sizeof eh && eh.e_phentsize == sizeof ph[0] && eh.e_phnum && eh.e_phnum <= 64 &&
+    if (pread(fd, &eh, sizeof eh, 0) == sizeof eh && !memcmp(eh.e_ident, ELFMAG, SELFMAG) && eh.e_type == ET_DYN &&
+        eh.e_machine == EM_AARCH64 && eh.e_phentsize == sizeof ph[0] && eh.e_phnum && eh.e_phnum <= 64 &&
         pread(fd, ph, (size_t)eh.e_phnum * sizeof ph[0], (off_t)eh.e_phoff) == (ssize_t)((size_t)eh.e_phnum * sizeof ph[0]))
         for (int i = 0; i < eh.e_phnum; i++) if (ph[i].p_type == 3 /* PT_INTERP */) r = 1;
     close(fd);
