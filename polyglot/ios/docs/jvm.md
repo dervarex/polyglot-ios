@@ -142,12 +142,20 @@ Open on the iPad (not tried yet):
   addresses, no debugger call, nothing piles up (checked under qemu: three `java -version` in a row, one
   reservation, reused twice). A commit there zeroes its part. Other programs' munmap/MAP_FIXED over a kept one
   are refused. JVMs with other code cache sizes (e.g. `-XX:TieredStopAtLevel=1`) get their own; two JVMs at the
-  same time (Maven's test JVM) need two. `LXL_NO_JIT_KEEP=1` turns it off. Small regions mapped anywhere (HotSpot's PaX check:
-  one write+exec page at every start, then munmap) are kept the same way as spares (up to 16, ≤ 64 KB) for the
-  next request of that size. `test/jit.c` runs two child programs with both and checks the second gets the
-  same addresses in TXM mode.
+  same time (Maven's test JVM) need two. `LXL_NO_JIT_KEEP=1` turns it off. Small write+exec regions mapped anywhere (`mmap(NULL, …,
+  PROT_WRITE|PROT_EXEC)`) and given back are kept as spares (up to 16, ≤ 64 KB) for the next request of that
+  size. HotSpot's PaX check is not one of them: it maps a read-write page anywhere, `mprotect`s it to
+  read+write+exec (lxl turns that page into a JIT region where it is) and unmaps it. So each JVM start still
+  leaves one 16 KB debugger region behind (the next one is at another address). A fix would convert such a page
+  only when code first runs there. `test/jit.c` runs two child programs with both and checks the second gets the
+  same addresses in TXM mode; each child also runs code in a small page that gets the spare. (A first version
+  lost the spare's executable view: `jit_unmap` found the parts that are not JIT memory, which the caller
+  unmaps on the host, after it had taken the region out, so the region itself counted as one. They are found
+  first now. Seen only when programs run one after another in one process: the LxlTest sequence, `jit` then
+  `fault`.)
 - Code above 64 GB does not run: lxl refuses JIT regions up there. Where iOS puts the JVM's 240 MB reservation
-  is not known.
+  is not known. lxl places it like a library span (`mmap(NULL)`), and those landed below 64 GB on the iPad; on a
+  Mac with `LXL_FAKE_TXM=1` the check applies too and the Java e2e passed, so it landed low there.
 - Faults in JIT code go through lxl's per-thread exception ports (`src/mach.c`), never the debugger.
 
 Tests: `linux-layer/test/jit.c` (stores, atomics, patching while another thread runs the code, HotSpot's commit

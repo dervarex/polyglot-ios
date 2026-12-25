@@ -85,10 +85,18 @@ static void *runner(void *a) {
  * it, which must be zeros (lxl keeps the reservation with its regions for the next program in TXM mode, and a
  * commit there zeroes it), then code written there runs. Prints the reservation's address. */
 static int child(void) {
-    /* HotSpot's PaX check at every start: a write+exec page anywhere, made write+exec again, given back */
+    /* a write+exec page mapped anywhere, made write+exec again, given back (TXM: lxl keeps it as a spare) */
     void *pax = mmap(NULL, 4096, PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (pax == MAP_FAILED || mprotect(pax, 4096, PROT_WRITE | PROT_EXEC) != 0) { printf("child: PaX check failed\n"); return 1; }
+    if (pax == MAP_FAILED || mprotect(pax, 4096, PROT_WRITE | PROT_EXEC) != 0) { printf("child: write+exec page failed\n"); return 1; }
     munmap(pax, 4096);
+    /* a small code page right after: in TXM mode lxl hands back that page (a spare); code must run in it */
+    uint32_t *small = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (small == MAP_FAILED) { printf("child: small page failed\n"); return 1; }
+    small[0] = 0x52800120u;   /* mov w0, #9 */
+    small[1] = 0xD65F03C0u;   /* ret */
+    __builtin___clear_cache((char *)small, (char *)(small + 2));
+    if (((int (*)(void))(uintptr_t)small)() != 9) { printf("child: code in the small page failed\n"); return 1; }
+    munmap(small, 4096);
     uint8_t *rv = mmap(NULL, 48u << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (rv == MAP_FAILED) { printf("child: no reservation\n"); return 1; }
     uint32_t *c = mmap(rv + (1u << 20), 65536, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);

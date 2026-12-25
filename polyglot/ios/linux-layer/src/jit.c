@@ -73,8 +73,9 @@ struct resv {
 static struct resv resvs[NRESV];
 static long n_kept, n_taken;
 
-/* small regions mapped anywhere (HotSpot's PaX check at every start: one write+exec page, then munmap), kept
- * in TXM mode when given back and handed to the next such request of the same size */
+/* small write+exec regions mapped anywhere (mmap(NULL, .., W|X)), kept in TXM mode when given back and handed to
+ * the next such request of the same size. (HotSpot's PaX check is not one: it mprotects a read-write page, which
+ * becomes a region where it is.) */
 #define NSPARE 16
 static struct { uint64_t lo, hi; uint8_t *rw; } spares[NSPARE];
 static int nspare;
@@ -210,8 +211,9 @@ uint64_t jit_map(uint64_t addr, size_t len, int fixed, int grow) {
     return addr;
 }
 
-static void forget(struct jit *j) {
-    if (j->loose && j->hi - j->lo <= (64u << 10) && nspare < NSPARE && code_txm() && !getenv("LXL_NO_JIT_KEEP")) {
+/* region j goes. spare: it may be kept for the next small request (not when memory is mapped over it) */
+static void forget(struct jit *j, int spare) {
+    if (spare && j->loose && j->hi - j->lo <= (64u << 10) && nspare < NSPARE && code_txm() && !getenv("LXL_NO_JIT_KEEP")) {
         spares[nspare].lo = j->lo;   /* kept for the next small request (see spares) */
         spares[nspare].hi = j->hi;
         spares[nspare].rw = j->rw;
@@ -322,10 +324,10 @@ static void keep_reservations(int owner) {
 
 /* [lo, hi) taken out of region j: both views unmapped there, the entry shrunk or split in two. Not with the
  * debugger's regions (never given back, nothing can be mapped over them): they stay as they are. */
-static void cut(struct jit *j, uint64_t lo, uint64_t hi) {
+static void cut(struct jit *j, uint64_t lo, uint64_t hi, int spare) {
     uint64_t s = lo > j->lo ? lo : j->lo, e = hi < j->hi ? hi : j->hi;
     if (s >= e) return;
-    if (s == j->lo && e == j->hi) { forget(j); return; }
+    if (s == j->lo && e == j->hi) { forget(j, spare); return; }
     if (code_txm() && !getenv("LXL_FAKE_TXM")) return;
     munmap(j->rw + (s - j->lo), e - s);
     munmap((void *)(uintptr_t)s, e - s);
@@ -343,8 +345,9 @@ static void cut(struct jit *j, uint64_t lo, uint64_t hi) {
     } else __atomic_store_n(&j->hi, s, __ATOMIC_RELEASE);
 }
 
-/* munmap of [lo, hi): the JIT memory in it goes (cut). Writes the parts of [lo, hi) that are not JIT memory into
- * holes (up to max, as lo/hi pairs): the caller unmaps those. */
+/* munmap of [lo, hi) (spare = 1) or memory mapped over it (0): the JIT memory in it goes (cut). Writes the parts
+ * of [lo, hi) that are not JIT memory into holes (up to max, as lo/hi pairs): the caller unmaps those. They are
+ * found before the cut: a region that went (or was kept as a spare) is no hole, its views are not the caller's. */
 static int holes_of(uint64_t lo, uint64_t hi, uint64_t (*holes)[2], int max) {
     int n = 0;
     for (uint64_t a = lo; a < hi && n < max; ) {
@@ -364,15 +367,15 @@ int jit_holes(uint64_t lo, uint64_t hi, uint64_t (*holes)[2], int max) {
     pthread_mutex_unlock(&lock);
     return n;
 }
-int jit_unmap(uint64_t lo, uint64_t hi, uint64_t (*holes)[2], int max) {
+int jit_unmap(uint64_t lo, uint64_t hi, uint64_t (*holes)[2], int max, int spare) {
     pthread_mutex_lock(&lock);
+    int n = holes_of(lo, hi, holes, max);
     int k = njit;   /* (cut may add an entry at the end: it lies above hi) */
     for (int i = 0; i < k; i++)
-        if (jits[i].hi && jits[i].lo < hi && jits[i].hi > lo) cut(&jits[i], lo, hi);
+        if (jits[i].hi && jits[i].lo < hi && jits[i].hi > lo) cut(&jits[i], lo, hi, spare);
     for (int i = 0; i < NRESV; i++)
         if (resvs[i].hi && !resvs[i].kept && lo < resvs[i].hi && hi > resvs[i].lo) resvs[i].hi = 0;
     publish();
-    int n = holes_of(lo, hi, holes, max);
     pthread_mutex_unlock(&lock);
     return n;
 }
@@ -407,7 +410,7 @@ void jit_release_mm(int owner) {
             if (getenv("LXL_JIT_X18") && mem_host_mapped(jits[i].lo, jits[i].hi))
                 lxl_log("JIT region %#llx-%#llx: %ld words that name x18", (unsigned long long)jits[i].lo, (unsigned long long)jits[i].hi,
                         code_x18_scan((const uint8_t *)(uintptr_t)jits[i].lo, (const uint8_t *)(uintptr_t)jits[i].hi, 12));
-            forget(&jits[i]);
+            forget(&jits[i], 1);
         }
     publish();
     pthread_mutex_unlock(&lock);

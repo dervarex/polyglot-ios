@@ -661,7 +661,7 @@ static long sys_munmap(uint64_t a, uint64_t len) {
     if (jit_kept_overlaps(a, a + l)) return 0;   /* (another program's code cache, kept for the next JVM) */
     if (jit_overlaps(a, a + l)) {   /* JIT memory: whole regions go (jit.c), the rest as usual */
         uint64_t holes[32][2];
-        int n = jit_unmap(a, a + l, holes, 32);
+        int n = jit_unmap(a, a + l, holes, 32, 1);
         for (int i = 0; i < n; i++) sys_munmap(holes[i][0], holes[i][1] - holes[i][0]);
         return 0;
     }
@@ -705,7 +705,7 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int lflags, int fd, 
             }
             return (long)addr;
         }
-        jit_unmap(addr, addr + mlen, holes, 32);   /* other memory over JIT regions: those entirely under it go */
+        jit_unmap(addr, addr + mlen, holes, 32, 0);   /* other memory over JIT regions: those entirely under it go */
         if (jit_overlaps(addr, addr + mlen)) {
             lxl_log("mmap over part of a JIT region (%#llx, %#llx bytes): not supported", (unsigned long long)addr, (unsigned long long)len);
             return -LE_NOMEM;

@@ -65,7 +65,7 @@ void jit_keep_stats(long *kept, long *taken, long *spared);
 int code_store_original(uint64_t pc, uint32_t *insn);   /* a patched store place: its instruction */
 long code_x18_scan(const uint8_t *lo, const uint8_t *hi, int show);   /* LXL_STATS: where the stores into JIT memory came from */
 int jit_overlaps(uint64_t lo, uint64_t hi);
-int jit_unmap(uint64_t lo, uint64_t hi, uint64_t (*holes)[2], int max);   /* holes: the rest, to unmap */
+int jit_unmap(uint64_t lo, uint64_t hi, uint64_t (*holes)[2], int max, int spare);   /* holes: the rest, to unmap */
 int jit_covers(uint64_t lo, uint64_t hi);
 int jit_holes(uint64_t lo, uint64_t hi, uint64_t (*holes)[2], int max);   /* the parts that are not JIT memory */
 void jit_release_mm(int owner);                            /* -1: all */
