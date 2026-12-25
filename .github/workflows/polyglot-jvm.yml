@@ -1,0 +1,47 @@
+# Polyglot for iPad: OpenJDK's server JVM (libjvm.so) for Linux arm64 with x18 reserved, built from Debian's
+# source package (polyglot/ios/jvm/build.sh, docs: polyglot/ios/docs/jvm.md). Runs in the public mirror
+# dervarex/polyglot-ios (free runners there) and publishes a release the iPad's jdk recipe downloads.
+name: polyglot-jvm
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'release tag (empty: no release, artifact only)'
+        default: ''
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    container: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: polyglot/ios/jvm
+      - name: Build libjvm.so (x18 reserved) from Debian's openjdk-25 source
+        run: OUT=$PWD/out polyglot/ios/jvm/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libjvm-r18
+          path: out/
+  release:
+    needs: build
+    if: github.event.inputs.tag != ''
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: libjvm-r18
+          path: out
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag }}
+        run: |
+          cat out/version.txt
+          { echo "OpenJDK server JVM (libjvm.so) for Linux arm64 with register x18 reserved, for Polyglot on iPad (lxl)."
+            echo "Built by polyglot/ios/jvm/build.sh from Debian's source package with r18-reserved.patch:"; echo; echo '```'; cat out/version.txt; echo '```'; } > notes.md
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "$TAG" -F notes.md
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber out/libjvm-r18.tar.gz out/r18-reserved.patch out/version.txt

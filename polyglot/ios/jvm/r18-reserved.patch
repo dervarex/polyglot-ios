@@ -1,0 +1,11 @@
+--- a/src/hotspot/cpu/aarch64/globalDefinitions_aarch64.hpp	2026-12-25 08:50:32.032651839 +0000
++++ b/src/hotspot/cpu/aarch64/globalDefinitions_aarch64.hpp	2026-12-25 08:50:32.034159893 +0000
+@@ -67,7 +67,7 @@
+ #define SUPPORT_RESERVED_STACK_AREA
+ #endif
+ 
+-#if defined(__APPLE__) || defined(_WIN64)
++#if defined(__APPLE__) || defined(_WIN64) || defined(__linux__)   /* polyglot: x18 is cleared on iOS (lxl) */
+ #define R18_RESERVED
+ #define R18_RESERVED_ONLY(code) code
+ #define NOT_R18_RESERVED(code)

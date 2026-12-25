@@ -5,7 +5,7 @@
 #
 #   polyglot/ios/public/sync.sh [--mirror DIR] [--run lxl,app,e2e] [--only rust,c]
 #     --mirror  clone of dervarex/polyglot-ios (default /home/user/polyglot-ios)
-#     --run     workflows to start after the push; --only: languages for the e2e run (default all)
+#     --run     workflows to start after the push (lxl, app, e2e, jvm); --only: languages for the e2e run
 #   SESSION_URL=<claude session link> adds a Claude-Session trailer to the commit
 # Docs: polyglot/ios/docs/build.md#mac-runs-through-the-public-mirror
 set -euo pipefail
@@ -20,7 +20,8 @@ while [ $# -gt 0 ]; do
 done
 SRC=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 PATHS=(polyglot/ios polyglot/app/src/main/assets/languages
-       .github/workflows/polyglot-ios-app.yml .github/workflows/polyglot-ios-e2e.yml .github/workflows/polyglot-linux-layer.yml)
+       .github/workflows/polyglot-ios-app.yml .github/workflows/polyglot-ios-e2e.yml .github/workflows/polyglot-linux-layer.yml
+       .github/workflows/polyglot-jvm.yml)
 
 case $(git -C "$MIRROR" remote get-url origin 2>/dev/null) in
   *dervarex/polyglot-ios|*dervarex/polyglot-ios.git) ;;
@@ -61,7 +62,8 @@ for w in ${RUN//,/ }; do
     lxl) f=polyglot-linux-layer.yml ;;
     app) f=polyglot-ios-app.yml ;;
     e2e) f=polyglot-ios-e2e.yml ;;
-    *) echo "unknown workflow $w (lxl, app, e2e)" >&2; exit 2 ;;
+    jvm) f=polyglot-jvm.yml ;;
+    *) echo "unknown workflow $w (lxl, app, e2e, jvm)" >&2; exit 2 ;;
   esac
   if [ "$w" = e2e ] && [ -n "$ONLY" ]; then
     gh api -X POST "repos/dervarex/polyglot-ios/actions/workflows/$f/dispatches" -f ref=main -f "inputs[only]=$ONLY"
