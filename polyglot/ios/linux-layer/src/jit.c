@@ -17,7 +17,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-struct jit { uint64_t lo, hi; uint8_t *rw; int owner; };
+struct jit { uint64_t lo, hi; uint8_t *rw; int owner, loose; };   /* loose: mapped anywhere (not MAP_FIXED) */
 #define NJIT 1024
 static struct jit jits[NJIT];
 static int njit;   /* (entries are only added under the lock; the fault path reads them without it) */
@@ -73,6 +73,13 @@ struct resv {
 static struct resv resvs[NRESV];
 static long n_kept, n_taken;
 
+/* small regions mapped anywhere (HotSpot's PaX check at every start: one write+exec page, then munmap), kept
+ * in TXM mode when given back and handed to the next such request of the same size */
+#define NSPARE 16
+static struct { uint64_t lo, hi; uint8_t *rw; } spares[NSPARE];
+static int nspare;
+static long n_spared;
+
 static struct jit *jit_of(uint64_t a, uint64_t n) {
     int k = __atomic_load_n(&njit, __ATOMIC_ACQUIRE);
     for (int i = 0; i < k; i++)
@@ -122,6 +129,7 @@ static struct jit *add(uint8_t *rx, uint8_t *rw, size_t len) {
     if (i == NJIT) return NULL;
     jits[i].rw = rw;
     jits[i].owner = sys_mm_id();
+    jits[i].loose = 0;
     jits[i].lo = (uint64_t)(uintptr_t)rx;
     __atomic_store_n(&jits[i].hi, (uint64_t)(uintptr_t)rx + len, __ATOMIC_RELEASE);
     if (i == njit) __atomic_store_n(&njit, njit + 1, __ATOMIC_RELEASE);
@@ -161,7 +169,18 @@ uint64_t jit_map(uint64_t addr, size_t len, int fixed, int grow) {
     }
     pthread_mutex_lock(&lock);
     if (!fixed) {
-        struct jit *j = new_region(0, len);
+        struct jit *j = NULL;
+        for (int i = 0; i < nspare && !j; i++)
+            if (spares[i].hi - spares[i].lo == len) {
+                j = add((uint8_t *)(uintptr_t)spares[i].lo, spares[i].rw, len);
+                if (!j) break;
+                n_regions--;   /* (not a new one) */
+                n_spared++;
+                memset(j->rw, 0, len);
+                spares[i] = spares[--nspare];
+            }
+        if (!j) j = new_region(0, len);
+        if (j) j->loose = 1;
         publish();
         pthread_mutex_unlock(&lock);
         return j ? j->lo : 0;
@@ -192,7 +211,12 @@ uint64_t jit_map(uint64_t addr, size_t len, int fixed, int grow) {
 }
 
 static void forget(struct jit *j) {
-    if (!code_txm() || getenv("LXL_FAKE_TXM")) {   /* (the debugger's regions are never given back) */
+    if (j->loose && j->hi - j->lo <= (64u << 10) && nspare < NSPARE && code_txm() && !getenv("LXL_NO_JIT_KEEP")) {
+        spares[nspare].lo = j->lo;   /* kept for the next small request (see spares) */
+        spares[nspare].hi = j->hi;
+        spares[nspare].rw = j->rw;
+        nspare++;
+    } else if (!code_txm() || getenv("LXL_FAKE_TXM")) {   /* (the debugger's regions are never given back) */
         munmap(j->rw, j->hi - j->lo);
         munmap((void *)(uintptr_t)j->lo, j->hi - j->lo);
     }
@@ -392,7 +416,7 @@ void jit_release_mm(int owner) {
 void jit_stats(long *stores, long *zva, long *regions, long *recommits, uint64_t *bytes) {
     *stores = n_stores; *zva = n_zva; *regions = n_regions; *recommits = n_recommits; *bytes = region_bytes;
 }
-void jit_keep_stats(long *kept, long *taken) { *kept = n_kept; *taken = n_taken; }
+void jit_keep_stats(long *kept, long *taken, long *spared) { *kept = n_kept; *taken = n_taken; *spared = n_spared; }
 
 /* ---- emulating one store into a JIT region ---- */
 static uint64_t sext(uint64_t v, int bits) { return (uint64_t)((int64_t)(v << (64 - bits)) >> (64 - bits)); }

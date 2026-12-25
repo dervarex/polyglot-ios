@@ -61,7 +61,7 @@ long code_store_sites(void);
 void jit_note_reservation(uint64_t lo, uint64_t len);   /* jit.c: code cache reservations kept across programs */
 uint64_t jit_take_reservation(uint64_t len);
 int jit_kept_overlaps(uint64_t lo, uint64_t hi);
-void jit_keep_stats(long *kept, long *taken);
+void jit_keep_stats(long *kept, long *taken, long *spared);
 int code_store_original(uint64_t pc, uint32_t *insn);   /* a patched store place: its instruction */
 long code_x18_scan(const uint8_t *lo, const uint8_t *hi, int show);   /* LXL_STATS: where the stores into JIT memory came from */
 int jit_overlaps(uint64_t lo, uint64_t hi);

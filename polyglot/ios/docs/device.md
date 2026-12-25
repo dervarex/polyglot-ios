@@ -36,6 +36,10 @@ instructions rewritten), so it is no longer the signed file. In TXM mode (`code_
 - Faults of Linux threads go to lxl's own Mach exception port per thread (`linux-layer/src/mach.c`). A fault
   that reached the debugger stalled the app for ~134 s and the debugger detached.
 - Guest `brk` instructions become `udf`, because `universal.js` loops forever on a brk it does not know.
+- Programs that generate code (Java's server VM) get JIT regions the same way: their write+exec memory is
+  prepared by the debugger and written through an alias (`src/jit.c`, [jvm.md](jvm.md)). A JVM's code cache
+  (about 7 MB for a small program) is kept when it ends and given to the next JVM, so repeated runs need no new
+  regions. Not tried on an iPad yet (2026-12-25): measured on a Mac with `LXL_FAKE_TXM=1` only.
 
 Details and measurements: `knowledge/apple/ios-jit.md`. Older iOS, or a debugger without the script, uses mode
 2 (write, then `mprotect` to read+exec). The simulator always uses mode 2.

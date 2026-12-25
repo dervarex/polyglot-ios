@@ -85,8 +85,11 @@ mapping of the same memory (an alias, see [device.md](device.md)). Four things m
 The recipe (`languages/jdk/ios/install.sh`) installs Debian's JDK with Zero as before. Then, if the Debian
 version matches, it downloads the release, checks its SHA-256, and puts it in place with `dpkg-divert` (an apt
 upgrade cannot put Debian's libjvm.so back). It holds the packages and makes the server VM the default in
-`jvm.cfg`. `java -zero` still runs the interpreter. After a new Debian JDK version: run `polyglot-jvm.yml`
-for it, then update `JIT_FOR`, `JIT_URL` and `JIT_SHA256` in the recipe.
+`jvm.cfg`. `java -zero` still runs the interpreter. The build in place is marked by its SHA-256
+(`lib/server/polyglot-jit.sha256`): installing again with a newer `JIT_SHA256` replaces it (r18 → r18.2).
+If `java -version` fails at the end of the install (on the device itself, so with the debugger's memory),
+Zero becomes the default again and `java -server` tries the JIT. After a new Debian JDK version: run
+`polyglot-jvm.yml` for it, then update `JIT_FOR`, `JIT_URL` and `JIT_SHA256` in the recipe.
 
 Measured 2026-12-25 under qemu (x86 emulating arm64, so only the ratios mean anything), `java Main.java` with
 fib(30), 200 000 HashMap merges and a 100 000-character StringBuilder (`/root/jt` in the local test root):
@@ -139,8 +142,10 @@ Open on the iPad (not tried yet):
   addresses, no debugger call, nothing piles up (checked under qemu: three `java -version` in a row, one
   reservation, reused twice). A commit there zeroes its part. Other programs' munmap/MAP_FIXED over a kept one
   are refused. JVMs with other code cache sizes (e.g. `-XX:TieredStopAtLevel=1`) get their own; two JVMs at the
-  same time (Maven's test JVM) need two. `LXL_NO_JIT_KEEP=1` turns it off. Still left behind per run: the
-  one-page PaX-check region (16 KB).
+  same time (Maven's test JVM) need two. `LXL_NO_JIT_KEEP=1` turns it off. Small regions mapped anywhere (HotSpot's PaX check:
+  one write+exec page at every start, then munmap) are kept the same way as spares (up to 16, ≤ 64 KB) for the
+  next request of that size. `test/jit.c` runs two child programs with both and checks the second gets the
+  same addresses in TXM mode.
 - Code above 64 GB does not run: lxl refuses JIT regions up there. Where iOS puts the JVM's 240 MB reservation
   is not known.
 - Faults in JIT code go through lxl's per-thread exception ports (`src/mach.c`), never the debugger.

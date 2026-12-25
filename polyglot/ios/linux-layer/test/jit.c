@@ -85,6 +85,10 @@ static void *runner(void *a) {
  * it, which must be zeros (lxl keeps the reservation with its regions for the next program in TXM mode, and a
  * commit there zeroes it), then code written there runs. Prints the reservation's address. */
 static int child(void) {
+    /* HotSpot's PaX check at every start: a write+exec page anywhere, made write+exec again, given back */
+    void *pax = mmap(NULL, 4096, PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (pax == MAP_FAILED || mprotect(pax, 4096, PROT_WRITE | PROT_EXEC) != 0) { printf("child: PaX check failed\n"); return 1; }
+    munmap(pax, 4096);
     uint8_t *rv = mmap(NULL, 48u << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (rv == MAP_FAILED) { printf("child: no reservation\n"); return 1; }
     uint32_t *c = mmap(rv + (1u << 20), 65536, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
@@ -95,12 +99,12 @@ static int child(void) {
     c[1] = RET;
     flush(c, 8);
     int r = ((fn)(uintptr_t)c)();
-    printf("child: reservation %p, zeros %d, code %d\n", (void *)rv, zero, r);
+    printf("child: reservation %p, zeros %d, code %d, page %p\n", (void *)rv, zero, r, pax);
     return zero && r == 7 ? 0 : 1;
 }
 
 /* runs this program as a child (posix_spawn: a program of its own, like each JVM); its reservation address */
-static uintptr_t run_child(const char *self, int *ok) {
+static uintptr_t run_child(const char *self, int *ok, uintptr_t *page) {
     int pfd[2];
     if (pipe(pfd) != 0) { *ok = 0; return 0; }
     posix_spawn_file_actions_t fa;
@@ -117,11 +121,12 @@ static uintptr_t run_child(const char *self, int *ok) {
     close(pfd[0]);
     int st = 0;
     waitpid(pid, &st, 0);
-    void *at = NULL;
+    void *at = NULL, *pg = NULL;
     int zero = 0, r = 0;
-    *ok = n > 0 && sscanf(buf, "child: reservation %p, zeros %d, code %d", &at, &zero, &r) == 3 && zero && r == 7 &&
+    *ok = n > 0 && sscanf(buf, "child: reservation %p, zeros %d, code %d, page %p", &at, &zero, &r, &pg) == 4 && zero && r == 7 &&
           WIFEXITED(st) && WEXITSTATUS(st) == 0;
     if (!*ok) printf("child said: %s\n", buf);
+    *page = (uintptr_t)pg;
     return (uintptr_t)at;
 }
 
@@ -235,11 +240,11 @@ int main(int argc, char **argv) {
 
     /* two programs one after the other, each with a code cache (two JVM runs) */
     int ok1, ok2;
-    uintptr_t at1 = run_child(argv[0], &ok1), at2 = run_child(argv[0], &ok2);
+    uintptr_t pg1 = 0, pg2 = 0, at1 = run_child(argv[0], &ok1, &pg1), at2 = run_child(argv[0], &ok2, &pg2);
     CHECK(ok1 && ok2, "two programs one after the other, each with a code cache: zeros where committed, code runs");
 
     if (!bad) printf("jit: ok (%d single stores in %.2f s, %.1f us each; the other thread ran the code %ld times; "
                      "second program's code cache %s)\n", n, t1 - t0, (t1 - t0) * 1e6 / n, (long)(intptr_t)runs,
-                     at1 && at1 == at2 ? "at the same address (kept)" : "elsewhere");
+                     at1 && at1 == at2 && pg1 == pg2 ? "and write+exec page at the same addresses (kept)" : "elsewhere");
     return bad;
 }

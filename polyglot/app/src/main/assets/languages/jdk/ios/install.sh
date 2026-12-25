@@ -15,6 +15,10 @@ zero_first() {
   printf '%s\n' '# Polyglot for iOS: Zero (interpreter) is the default; the JIT VMs cannot run here.' \
     '-zero KNOWN' '-server IGNORE' '-client IGNORE' > "$cfg"
 }
+zero_first_server_known() {   # the server VM is in place but did not start: Zero first, java -server tries it
+  printf '%s\n' '# Polyglot for iOS: the JIT VM did not start here; Zero (interpreter) first, java -server tries the JIT' \
+    '-zero KNOWN' '-server KNOWN' '-client IGNORE' > "$cfg"
+}
 server_first() {
   printf '%s\n' '# Polyglot for iOS: HotSpot built with x18 reserved (JIT through lxl); java -zero: the interpreter' \
     '-server KNOWN' '-zero KNOWN' '-client IGNORE' > "$cfg"
@@ -27,15 +31,18 @@ if ! apt_install "openjdk-$v-jre-zero" "openjdk-$v-jdk-headless"; then
 fi
 have=$(dpkg-query -W -f='${Version}' "openjdk-$v-jre-headless")
 if [ "$have" = "$JIT_FOR" ]; then
-  if [ ! -f "$jh/lib/server/libjvm.so.debian" ]; then
+  mark="$jh/lib/server/polyglot-jit.sha256"   # which build is in place (a newer one replaces it)
+  if [ "$(cat "$mark" 2>/dev/null)" != "$JIT_SHA256" ]; then
     fetch "$JIT_URL" /tmp/libjvm-r18.tar.gz
     echo "$JIT_SHA256  /tmp/libjvm-r18.tar.gz" | sha256sum -c -
     # Debian's files moved aside (dpkg-divert), so an apt upgrade cannot put them back over these
     for f in libjvm.so classes.jsa classes_nocoops.jsa classes_coh.jsa classes_nocoops_coh.jsa; do
-      dpkg-divert --quiet --local --rename --divert "$jh/lib/server/$f.debian" --add "$jh/lib/server/$f"
+      [ -e "$jh/lib/server/$f.debian" ] ||
+        dpkg-divert --quiet --local --rename --divert "$jh/lib/server/$f.debian" --add "$jh/lib/server/$f"
     done
     tar xzf /tmp/libjvm-r18.tar.gz -C "$jh"
     rm -f /tmp/libjvm-r18.tar.gz
+    echo "$JIT_SHA256" > "$mark"
   fi
   apt-mark hold "openjdk-$v-jre-headless" "openjdk-$v-jdk-headless" "openjdk-$v-jre-zero" >/dev/null
   server_first
@@ -44,4 +51,8 @@ else
   zero_first
 fi
 . ./install.sh   # pg-jvm-dep (its apt_install of the JDK finds it installed)
-java -version
+if ! java -version; then   # (on this device: lxl's JIT memory comes from the debugger)
+  [ -f "$jh/lib/server/libjvm.so.debian" ] && zero_first_server_known || zero_first
+  echo "The JIT VM did not start here: Java uses Zero, the interpreter (java -server tries the JIT again)."
+  java -version
+fi
