@@ -26,6 +26,8 @@ void pg_tty_close(struct lxl_tty *t);
 
 /* every lxl_log line, also lines from before Swift was ready (kept, up to 200) */
 void pg_set_log_handler(void (*handler)(const char *line));
+/* every lxl_log line is also appended to this file (written at once: it survives the app being ended) */
+void pg_set_log_file(const char *path);
 
 struct untar_stats { long files, dirs, links; unsigned long long bytes; };
 int untar_gz(const char *tgz, const char *dest, struct untar_stats *st, char *err, size_t errsz);

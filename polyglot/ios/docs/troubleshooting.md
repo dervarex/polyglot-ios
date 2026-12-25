@@ -105,6 +105,12 @@ A second ^C within 3 s sends SIGKILL.
 app (the debugger was attached without the script). Attach with the script, then *Check Again*.
 **App stuck ~2 minutes, then Linux programs fail** → A fault reached the debugger (seen in the test app before
 per-thread exception ports). Should not happen now; if it does, note the step and look at the lxl log.
+**"Setting up Debian (try 2 of 3)" for minutes** → Seen on the owner's iPad (2026-12-25, build 32084fc): try 1
+hung or failed, and try 2 hung past its minute, because the app waited for a killed program that did not end.
+Cause not known yet (also hung twice on the Mac before). Since then a killed step is given up after 20 s, the
+setup card shows the last log lines and *Share Log*, and every log line is written to `lxl.log` in the app's
+Documents (Files app, next to Projects; the previous start's is `lxl-previous.log`), so it survives closing the
+app by force. Read the dump at the end (`lxl: process … thread …: last call …`) for where it hung.
 
 ## Building
 

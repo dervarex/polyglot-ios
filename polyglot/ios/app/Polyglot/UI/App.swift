@@ -132,6 +132,12 @@ struct SetupView: View {
                 Text(step).font(.headline)
                 if let p { ProgressView(value: p) } else { ProgressView().frame(maxWidth: .infinity) }
                 Text("Keep Polyglot open until this is done.").font(.callout).foregroundStyle(.secondary)
+                if !app.lxlLog.isEmpty {   // (where it is, if a step hangs; also in Files: Polyglot → lxl.log)
+                    Text(app.lxlLog.suffix(6).joined(separator: "\n")).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                        .lineLimit(6).frame(maxWidth: .infinity, alignment: .leading)
+                    ShareLink(item: app.lxlLog.joined(separator: "\n")) { Label("Share Log", systemImage: "square.and.arrow.up") }
+                        .buttonStyle(.glass)
+                }
             }
         case .failed(let msg):
             card {

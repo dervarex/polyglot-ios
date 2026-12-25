@@ -76,6 +76,13 @@ final class AppModel {
             return
         }
         guard let linux else { return }
+        // lxl.log next to Projects (Files app); the one from the last start is kept as lxl-previous.log
+        let fm = FileManager.default
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let logURL = docs.appendingPathComponent("lxl.log"), prevURL = docs.appendingPathComponent("lxl-previous.log")
+        try? fm.removeItem(at: prevURL)
+        try? fm.moveItem(at: logURL, to: prevURL)
+        pg_set_log_file(logURL.path)
         pg_set_log_handler { line in
             guard let line else { return }
             let s = String(cString: line)

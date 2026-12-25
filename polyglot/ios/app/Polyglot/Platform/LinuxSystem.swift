@@ -186,6 +186,7 @@ final class LinuxSystem: LinuxRunner {
         let deadline = timeout.map { Date().addingTimeInterval($0) }
         var code: Int32 = -1
         var ended = false
+        var killedAt: Date?
         while true {
             let chunk = reader.read(waitMs: ended ? 0 : 200)
             if !chunk.isEmpty {
@@ -195,7 +196,12 @@ final class LinuxSystem: LinuxRunner {
             }
             if ended { break }
             if pg_wait(pid, 0, &code) == 0 { ended = true; continue }
-            if let deadline, !timedOut, Date() > deadline { timedOut = true; pg_dump(); pg_signal(pid, 9) }
+            if let deadline, !timedOut, Date() > deadline { timedOut = true; killedAt = Date(); pg_dump(); pg_signal(pid, 9) }
+            if let killedAt, Date().timeIntervalSince(killedAt) > 20 {   // killed, but it does not end: give up on it
+                pg_dump()
+                all.append(Data("\n(the program did not end when it was stopped; see the lxl log)".utf8))
+                break
+            }
         }
         close(p[0])
         return ExecResult(code: code, output: String(decoding: all, as: UTF8.self), timedOut: timedOut)

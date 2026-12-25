@@ -90,12 +90,25 @@ static void (*log_handler)(const char *);
 static char *early[200];
 static int nearly;
 
+static FILE *log_file;   /* every line also goes here (pg_set_log_file): kept when the app is ended by force */
+
 static void hook(const char *line) {
     pthread_mutex_lock(&log_lock);
     void (*h)(const char *) = log_handler;
     if (!h && nearly < 200) early[nearly++] = strdup(line);
+    if (log_file) { fputs(line, log_file); fputc('\n', log_file); fflush(log_file); }
     pthread_mutex_unlock(&log_lock);
     if (h) h(line);
+}
+
+void pg_set_log_file(const char *path) {
+    FILE *f = fopen(path, "a");
+    pthread_mutex_lock(&log_lock);
+    if (log_file) fclose(log_file);
+    log_file = f;
+    for (int i = 0; f && i < nearly; i++) { fputs(early[i], f); fputc('\n', f); }   /* (lines from before) */
+    if (f) fflush(f);
+    pthread_mutex_unlock(&log_lock);
 }
 
 __attribute__((constructor)) static void install_hook(void) { lxl_log_hook = hook; }

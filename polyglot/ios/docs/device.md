@@ -72,7 +72,7 @@ place to look (the LxlTest app reports `phys_footprint` after its steps).
 | Bottom panel | Terminals (run output and shells; tabs with exit badges) and Problems. Drag the handle to resize, ⌘J to toggle |
 | Languages | Grid of cards; unsupported languages grayed out with the reason; install/uninstall; install log |
 | Git | init (with the language's .gitignore), changes, commit all, remote, pull/push, token sign-in, identity, history |
-| Settings | Font size, indent width, wrap, invisibles, suggestions, autosave; JIT mode; lxl log; *Remove Debian* |
+| Settings | Font size, indent width, wrap, invisibles, suggestions, autosave; JIT mode; lxl log (also the file `lxl.log` next to Projects, and `lxl-previous.log` from the start before); *Remove Debian* |
 
 Hardware keyboard: the menu bar (hold ⌘) lists every command. Main ones: ⌘R run, ⌘B build, ⌘U test, ⌘⇧K check,
 ⌘. stop, ⌘S save, ⌘⇧N new project, ⌘/ comment, ⌘] ⌘[ indent, ⌥↑ ⌥↓ move line, ⌘⇧D duplicate line, ⌘L go to
