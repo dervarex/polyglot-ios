@@ -107,6 +107,39 @@ void mem_untrack(uint64_t lo, uint64_t hi) {
     pthread_mutex_unlock(&lock);
 }
 
+/* Is all of [lo, hi) mapped in the host process (guest addresses are host addresses)? For mincore, which programs
+ * use to find unmapped address ranges: Linux fails it with ENOMEM there. gnulib's stack finder (grep's c-stack)
+ * probes upwards 16 MB at a time until it does; lxl answering "mapped" everywhere made grep loop for ever on
+ * macOS, where /proc/self/maps does not lead it to its stack first (2026-12-25). */
+int mem_host_mapped(uint64_t lo, uint64_t hi) {
+    if (hi <= lo) return 1;
+    if (hi > (1ull << 48)) return 0;   /* beyond any user address space */
+#ifdef __APPLE__
+    vm_address_t a = (vm_address_t)lo;   /* (vm_region_64: the iOS SDK has no mach_vm.h) */
+    while (a < hi) {
+        vm_address_t at = a;
+        vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t obj = MACH_PORT_NULL;
+        if (vm_region_64(mach_task_self(), &at, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS)
+            return 0;   /* nothing at or after a */
+        if (at > a) return 0;   /* a gap before the next region */
+        a = at + size;
+    }
+    return 1;
+#else
+    unsigned char vec[256];
+    uint64_t pg = (uint64_t)getpagesize();
+    for (uint64_t a = lo & ~(pg - 1); a < hi; ) {
+        uint64_t end = a + pg * sizeof vec < hi ? a + pg * sizeof vec : hi;
+        if (mincore((void *)(uintptr_t)a, (size_t)(end - a), (void *)vec) != 0 && errno == ENOMEM) return 0;
+        a = end;
+    }
+    return 1;
+#endif
+}
+
 /* the tracked range containing a (0 if none) */
 int mem_range_of(uint64_t a, uint64_t *lo, uint64_t *hi) {
     int found = 0;

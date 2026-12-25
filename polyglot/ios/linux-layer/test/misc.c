@@ -1,5 +1,5 @@
 /* Small system calls real programs need at start (HotSpot: getcpu; dpkg: sync_file_range; apt: mincore;
- * coreutils install: fsetxattr), and the start stack's strings laid out as Linux does (argv[0] lowest, each
+ * coreutils install: fsetxattr; grep: mincore's ENOMEM for unmapped memory), and the start stack's strings laid out as Linux does (argv[0] lowest, each
  * string right after the one before, then the environment: libuv's process title in node relies on it).
  * Run with an argument or two. Prints "misc: ok". */
 #define _GNU_SOURCE
@@ -29,6 +29,13 @@ int main(int argc, char **argv) {
     unsigned char vec[3] = {0, 0, 0};
     m[0] = 1;
     CHECK(mincore(m, 3 * pg, vec) == 0 && (vec[0] & 1), "mincore");
+    /* unmapped memory: ENOMEM, as on Linux (gnulib's stack finder in grep probes upwards until it gets that) */
+    char *gone = mmap(NULL, pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    munmap(gone, pg);
+    errno = 0;
+    CHECK(mincore(gone, pg, vec) == -1 && errno == ENOMEM, "mincore of unmapped memory: ENOMEM");
+    errno = 0;
+    CHECK(mincore((void *)(1ull << 50), 1 << 24, vec) == -1 && errno == ENOMEM, "mincore far above user memory: ENOMEM");
     int fd = open("/tmp/misc-test", O_CREAT | O_RDWR | O_TRUNC, 0644);
     CHECK(fd >= 0 && write(fd, "x", 1) == 1, "open/write");
     CHECK(sync_file_range(fd, 0, 1, SYNC_FILE_RANGE_WRITE) == 0, "sync_file_range");

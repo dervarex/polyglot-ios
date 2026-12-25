@@ -2198,7 +2198,9 @@ static long dispatch(struct regs *r, long nr, uint64_t a0, uint64_t a1, uint64_t
         if (a0) *(uint32_t *)a0 = 0;
         if (a1) *(uint32_t *)a1 = 0;
         return 0;
-    case 232: {          /* mincore: every page counted as in memory (programs use it to probe or to plan reads) */
+    case 232: {          /* mincore: every mapped page counted as in memory (programs use it to plan reads); an
+                          * unmapped page in the range is ENOMEM, as on Linux (programs probe for free ranges) */
+        if (!mem_host_mapped(a0, a0 + a1)) return -LE_NOMEM;
         uint64_t n = (a1 + (uint64_t)lxl_page - 1) / (uint64_t)lxl_page;
         memset((void *)a2, 1, n);
         return 0;

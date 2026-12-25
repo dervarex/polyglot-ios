@@ -75,6 +75,7 @@ void mem_track_arena(uint64_t lo, uint64_t hi, int save); /* data in TXM code me
 void mem_set_save(uint64_t lo, uint64_t hi, int save);    /* after mprotect */
 void mem_untrack(uint64_t lo, uint64_t hi);
 int mem_range_of(uint64_t a, uint64_t *lo, uint64_t *hi);
+int mem_host_mapped(uint64_t lo, uint64_t hi);   /* all of it mapped in the host (mincore's ENOMEM) */
 uint64_t mem_release(int owner);   /* -1: all */
 uint64_t mem_release_all(void);
 struct mem_snap;   /* fork: a copy of a memory space's writable memory (minus skip windows, pairs lo, hi) */
