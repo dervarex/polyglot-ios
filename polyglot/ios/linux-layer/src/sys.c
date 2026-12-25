@@ -658,7 +658,12 @@ long lxl_read_all(int fd, uint8_t *dst, size_t len, off_t off) {
 
 static long sys_munmap(uint64_t a, uint64_t len) {
     size_t l = round_up(len, lxl_page);
-    if (jit_overlaps(a, a + l)) { jit_unmap(a, a + l); return 0; }   /* JIT memory: whole regions only (jit.c) */
+    if (jit_overlaps(a, a + l)) {   /* JIT memory: whole regions go (jit.c), the rest as usual */
+        uint64_t holes[32][2];
+        int n = jit_unmap(a, a + l, holes, 32);
+        for (int i = 0; i < n; i++) sys_munmap(holes[i][0], holes[i][1] - holes[i][0]);
+        return 0;
+    }
     if (code_in_arena((void *)(uintptr_t)a, l)) return 0;   /* code memory stays until the program ends */
     if (code_txm() && code_in_span((void *)(uintptr_t)a, l)) {   /* kept for the next program: reserved, not a hole */
         if (code_map_around((void *)(uintptr_t)a, l, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0) != 0) return lerr(errno);
@@ -683,11 +688,28 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int lflags, int fd, 
     if (fd < 0 && (prot & PROT_EXEC) && (prot & PROT_WRITE) && !(flags & MAP_SHARED)) {
         /* anonymous write+exec memory (the JVM's code cache): a JIT region, executable here and written through an
          * alias; the program's stores into it fault and are done by jit_fault */
-        uint64_t r = jit_map(addr, mlen, (flags & MAP_FIXED) != 0);
+        uint64_t r = jit_map(addr, mlen, (flags & MAP_FIXED) != 0, (flags & MAP_FIXED) != 0);
         if (lxl_trace) lxl_log("mmap %#llx len %#llx write+exec -> JIT region %#llx", (unsigned long long)addr, (unsigned long long)len, (unsigned long long)r);
+        if (r) mem_set_save(r, r + mlen, 0);   /* (a fork's snapshot leaves it alone: not written directly) */
         return r ? (long)r : -LE_NOMEM;
     }
-    if ((flags & MAP_FIXED) && jit_overlaps(addr, addr + mlen)) jit_unmap(addr, addr + mlen);   /* (mapped over) */
+    if ((flags & MAP_FIXED) && jit_overlaps(addr, addr + mlen)) {
+        uint64_t holes[32][2];
+        if (fd < 0 && prot == PROT_NONE) {   /* the JVM's uncommit: its JIT regions stay (they are reused when it
+                                              * commits there again), the rest becomes a reservation as asked */
+            int n = jit_holes(addr, addr + mlen, holes, 32);
+            for (int i = 0; i < n; i++) {
+                long r = sys_mmap(holes[i][0], holes[i][1] - holes[i][0], prot, lflags, fd, 0);
+                if (r < 0 && r > -4096) return r;
+            }
+            return (long)addr;
+        }
+        jit_unmap(addr, addr + mlen, holes, 32);   /* other memory over JIT regions: those entirely under it go */
+        if (jit_overlaps(addr, addr + mlen)) {
+            lxl_log("mmap over part of a JIT region (%#llx, %#llx bytes): not supported", (unsigned long long)addr, (unsigned long long)len);
+            return -LE_NOMEM;
+        }
+    }
     /* a library's span: its first mapping, or the PROT_NONE reservation ld.so makes right after reading an
      * ELF header, for libraries with segments aligned to more than a page; also any other code from a file */
     int elf0 = !(flags & MAP_FIXED) && !noreplace &&
@@ -2229,6 +2251,31 @@ static long dispatch(struct regs *r, long nr, uint64_t a0, uint64_t a1, uint64_t
     case L_munmap: return sys_munmap(a0, a1);
     case L_mprotect: {
         size_t l = round_up(a1, lxl_page);
+        if (jit_overlaps(a0, a0 + l)) {   /* JIT memory stays as it is (executable, written through its alias) */
+            uint64_t holes[32][2];
+            int n = jit_holes(a0, a0 + l, holes, 32);
+            for (int i = 0; i < n; i++) {
+                if (code_protect((void *)(uintptr_t)holes[i][0], holes[i][1] - holes[i][0], (int)a2) != 0) return lerr(errno);
+                mem_set_save(holes[i][0], holes[i][1], ((int)a2 & PROT_WRITE) != 0);
+            }
+            return 0;
+        }
+        if (((int)a2 & PROT_EXEC) && ((int)a2 & PROT_WRITE)) {
+            /* memory made write+exec (HotSpot's start checks it can, as PaX would not let it): a JIT region in its
+             * place with what it held */
+            uint8_t *keep = NULL;
+            if (mem_host_none_until(a0, a0 + 1) == a0) {   /* (readable now: no-access memory has nothing to keep) */
+                keep = malloc(l);
+                if (!keep) return -LE_NOMEM;
+                memcpy(keep, (void *)(uintptr_t)a0, l);
+            }
+            int ok = jit_map(a0, l, 1, 0) == a0;
+            if (ok && keep) jit_write(a0, keep, l);
+            if (ok) mem_set_save(a0, a0 + l, 0);
+            free(keep);
+            if (lxl_trace) lxl_log("mprotect %#llx len %#llx write+exec -> JIT region (%s)", (unsigned long long)a0, (unsigned long long)l, ok ? "ok" : "failed");
+            return ok ? 0 : -LE_ACCES;
+        }
         if (code_protect((void *)a0, l, (int)a2) != 0) return lerr(errno);
         mem_set_save(a0, a0 + l, ((int)a2 & PROT_WRITE) != 0);
         return 0;

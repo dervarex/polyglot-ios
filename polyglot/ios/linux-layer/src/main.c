@@ -426,6 +426,11 @@ int lxl_run(const struct lxl_run_opts *o) {
         code_stats(&a1, &b1, &c1, &d1);
         lxl_log("exit %d: patched %ld system calls, %ld thread-pointer and %ld x18 instructions (%ld x18 left)",
                 code, a1, b1, c1, d1);
+        long js, jz, jr, jc;
+        uint64_t jb;
+        jit_stats(&js, &jz, &jr, &jc, &jb);
+        if (jr) lxl_log("JIT memory: %ld regions, %llu MB; %ld stores and %ld dc zva done through the alias; %ld commits "
+                        "into existing regions", jr, (unsigned long long)(jb >> 20), js, jz, jc);
         if (code_txm()) {
             struct code_txm_stats t;
             code_txm_stats(&t);

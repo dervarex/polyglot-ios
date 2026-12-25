@@ -1,19 +1,47 @@
-# iOS: no JIT. HotSpot's server VM writes machine code while it runs, and only the debugger may make memory
-# executable. The Zero VM (openjdk-25-jre-zero) is a C++ interpreter that needs none. It becomes the default VM
-# (first line of jvm.cfg) before anything runs java: ca-certificates-java's postinst does, during this install.
+# iOS: OpenJDK 25 from Debian, with HotSpot's JIT. lxl gives the server VM JIT memory (executable at the
+# program's address, written through an alias; polyglot/ios/docs/jvm.md). Debian's own libjvm.so uses x18, which
+# iOS clears on thread switches, so the server VM comes from a build of the same Debian source with x18 reserved
+# (polyglot/ios/jvm/, release jvm-<version>-r18 of the public mirror dervarex/polyglot-ios). It only fits the
+# Debian version it was built from: for another one Java stays on Zero (the interpreter). Zero stays installed
+# (`java -zero`), and is the default until the server VM is in place: dpkg's scripts run java during the install.
 v=25
 cfg=/etc/java-$v-openjdk/jvm-$(dpkg --print-architecture).cfg
+jh=/usr/lib/jvm/java-$v-openjdk-$ARCH
+JIT_FOR=25.0.5.1+2-1~deb13u1
+JIT_URL=https://github.com/dervarex/polyglot-ios/releases/download/jvm-25.0.5.1-r18/libjvm-r18.tar.gz
+JIT_SHA256=714b5dfd56da1dd142438089ca3556e1a276ecd729b59c84c7e37715801a8fb8
 zero_first() {
   mkdir -p "$(dirname "$cfg")"
   printf '%s\n' '# Polyglot for iOS: Zero (interpreter) is the default; the JIT VMs cannot run here.' \
     '-zero KNOWN' '-server IGNORE' '-client IGNORE' > "$cfg"
 }
-zero_first   # (dpkg keeps an existing conffile: Dpkg::Options --force-confold in /etc/apt/apt.conf.d/99polyglot)
+server_first() {
+  printf '%s\n' '# Polyglot for iOS: HotSpot built with x18 reserved (JIT through lxl); java -zero: the interpreter' \
+    '-server KNOWN' '-zero KNOWN' '-client IGNORE' > "$cfg"
+}
+[ -f "$jh/lib/server/libjvm.so.debian" ] || zero_first   # (dpkg keeps an existing conffile: --force-confold in 99polyglot)
 if ! apt_install "openjdk-$v-jre-zero" "openjdk-$v-jdk-headless"; then
   zero_first   # in case dpkg put its own in place: Zero first, then let the failed scripts run again
   dpkg --configure -a
   apt-get -y -f install
 fi
-grep -q '^-zero KNOWN' "$cfg" || { zero_first; dpkg --configure -a; }
+have=$(dpkg-query -W -f='${Version}' "openjdk-$v-jre-headless")
+if [ "$have" = "$JIT_FOR" ]; then
+  if [ ! -f "$jh/lib/server/libjvm.so.debian" ]; then
+    fetch "$JIT_URL" /tmp/libjvm-r18.tar.gz
+    echo "$JIT_SHA256  /tmp/libjvm-r18.tar.gz" | sha256sum -c -
+    # Debian's files moved aside (dpkg-divert), so an apt upgrade cannot put them back over these
+    for f in libjvm.so classes.jsa classes_nocoops.jsa classes_coh.jsa classes_nocoops_coh.jsa; do
+      dpkg-divert --quiet --local --rename --divert "$jh/lib/server/$f.debian" --add "$jh/lib/server/$f"
+    done
+    tar xzf /tmp/libjvm-r18.tar.gz -C "$jh"
+    rm -f /tmp/libjvm-r18.tar.gz
+  fi
+  apt-mark hold "openjdk-$v-jre-headless" "openjdk-$v-jdk-headless" "openjdk-$v-jre-zero" >/dev/null
+  server_first
+else
+  echo "No JIT build for openjdk-$v-jre-headless $have (there is one for $JIT_FOR): Java runs with Zero, the interpreter."
+  zero_first
+fi
 . ./install.sh   # pg-jvm-dep (its apt_install of the JDK finds it installed)
 java -version

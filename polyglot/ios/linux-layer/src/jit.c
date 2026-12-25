@@ -18,11 +18,17 @@
 #include <unistd.h>
 
 struct jit { uint64_t lo, hi; uint8_t *rw; int owner; };
-#define NJIT 256
+#define NJIT 1024
 static struct jit jits[NJIT];
 static int njit;   /* (entries are only added under the lock; the fault path reads them without it) */
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static long n_stores, n_zva;
+static long n_stores, n_zva, n_regions, n_recommits;
+static uint64_t region_bytes;
+
+/* HotSpot commits its code cache in steps of tens of KB inside one reservation. Each region costs a debugger
+ * call on the iPad and an entry here, so a commit inside the program's own no-access reservation gets a region
+ * of at least this much (as far as the reservation goes); later commits inside it only zero their part. */
+#define GROW (2u << 20)
 
 static struct jit *jit_of(uint64_t a, uint64_t n) {
     int k = __atomic_load_n(&njit, __ATOMIC_ACQUIRE);
@@ -38,29 +44,102 @@ int jit_overlaps(uint64_t lo, uint64_t hi) {
     return 0;
 }
 
-/* mmap of anonymous write+exec memory: a JIT region at addr (MAP_FIXED) or anywhere. Returns its address or 0. */
-uint64_t jit_map(uint64_t addr, size_t len, int fixed) {
-    uint8_t *rw = NULL;
-    uint8_t *rx = code_dual_map(fixed ? (uint8_t *)(uintptr_t)addr : NULL, len, &rw);
-    if (!rx) return 0;
-    for (size_t o = 0; o < len; o += 16384) rw[o] = 0;   /* (the debugger writes a byte into every page) */
-    pthread_mutex_lock(&lock);
+/* the lowest region start in (lo, hi), or hi */
+static uint64_t next_region(uint64_t lo, uint64_t hi) {
+    uint64_t n = hi;
+    for (int i = 0; i < njit; i++)
+        if (jits[i].hi && jits[i].lo > lo && jits[i].lo < n) n = jits[i].lo;
+    return n;
+}
+
+/* write n bytes at ea through the aliases; a store may run over from one region into the next. 0: some byte is
+ * in none */
+static int put(uint64_t ea, const void *data, unsigned n) {
+    struct jit *j = jit_of(ea, n);
+    if (j) {
+        uint8_t *w = j->rw + (ea - j->lo);
+        if (n == 4 && !(ea & 3)) { uint32_t v; memcpy(&v, data, 4); __atomic_store_n((uint32_t *)w, v, __ATOMIC_RELEASE); }
+        else if (n == 8 && !(ea & 7)) { uint64_t v; memcpy(&v, data, 8); __atomic_store_n((uint64_t *)w, v, __ATOMIC_RELEASE); }
+        else memcpy(w, data, n);
+        return 1;
+    }
+    for (unsigned i = 0; i < n; i++) if (!jit_of(ea + i, 1)) return 0;
+    for (unsigned i = 0; i < n; ) {
+        struct jit *k = jit_of(ea + i, 1);
+        unsigned m = (unsigned)(k->hi - (ea + i) < n - i ? k->hi - (ea + i) : n - i);
+        memcpy(k->rw + (ea + i - k->lo), (const uint8_t *)data + i, m);
+        i += m;
+    }
+    return 1;
+}
+
+static struct jit *add(uint8_t *rx, uint8_t *rw, size_t len) {
     int i = 0;
     while (i < njit && jits[i].hi) i++;   /* (a free entry, or a new one) */
-    if (i == NJIT) {
-        pthread_mutex_unlock(&lock);
-        lxl_log("more than %d JIT regions", NJIT);
-        munmap(rw, len);
-        return 0;
-    }
+    if (i == NJIT) return NULL;
     jits[i].rw = rw;
     jits[i].owner = sys_mm_id();
     jits[i].lo = (uint64_t)(uintptr_t)rx;
     __atomic_store_n(&jits[i].hi, (uint64_t)(uintptr_t)rx + len, __ATOMIC_RELEASE);
     if (i == njit) __atomic_store_n(&njit, njit + 1, __ATOMIC_RELEASE);
-    pthread_mutex_unlock(&lock);
+    n_regions++;
+    region_bytes += len;
+    return &jits[i];
+}
+
+static struct jit *new_region(uint64_t at, size_t len) {   /* (under the lock) at = 0: anywhere */
+    if (njit == NJIT) {
+        int free = 0;
+        for (int i = 0; i < njit; i++) free |= !jits[i].hi;
+        if (!free) { lxl_log("more than %d JIT regions", NJIT); return NULL; }
+    }
+#ifdef __APPLE__
+    if (at && at + len > (64ull << 30) && !getenv("LXL_ALLOW_HIGH") && code_txm()) {
+        lxl_log("JIT memory at %#llx is above 64 GB (code up there faulted on the iPad)", (unsigned long long)at);
+        return NULL;
+    }
+#endif
+    uint8_t *rw = NULL;
+    uint8_t *rx = code_dual_map(at ? (uint8_t *)(uintptr_t)at : NULL, len, &rw);
+    if (!rx) return NULL;
+    for (size_t o = 0; o < len; o += 16384) rw[o] = 0;   /* (the debugger writes a byte into every page) */
+    struct jit *j = add(rx, rw, len);
     if (lxl_trace) lxl_log("JIT region %p..%p (writable alias %p)", rx, rx + len, rw);
-    return (uint64_t)(uintptr_t)rx;
+    return j;
+}
+
+/* mmap of anonymous write+exec memory: a JIT region at addr (MAP_FIXED) or anywhere. Returns its address or 0.
+ * At a fixed address, parts already in regions are zeroed (a commit again after an uncommit), the rest gets new
+ * regions, grown ahead into the program's reservation (GROW). */
+uint64_t jit_map(uint64_t addr, size_t len, int fixed, int grow) {
+    pthread_mutex_lock(&lock);
+    if (!fixed) {
+        struct jit *j = new_region(0, len);
+        pthread_mutex_unlock(&lock);
+        return j ? j->lo : 0;
+    }
+    uint64_t end = addr + len;
+    for (uint64_t a = addr; a < end; ) {
+        struct jit *j = jit_of(a, 1);
+        if (j) {
+            uint64_t e = j->hi < end ? j->hi : end;
+            memset(j->rw + (a - j->lo), 0, e - a);
+            n_recommits++;
+            a = e;
+            continue;
+        }
+        uint64_t stop = next_region(a, end), size = stop - a;
+        if (grow && stop == end && end < a + GROW) {
+            /* ahead: only into a no-access reservation that goes on for all of GROW (the JVM's code cache), never
+             * into a small one (a guard page: on the iPad nothing could be mapped there again) */
+            uint64_t far = mem_host_none_until(end, a + GROW);
+            if (far == a + GROW) size = GROW;
+        }
+        if (!new_region(a, size)) { pthread_mutex_unlock(&lock); return 0; }
+        a = stop;
+    }
+    pthread_mutex_unlock(&lock);
+    return addr;
 }
 
 static void forget(struct jit *j) {
@@ -72,12 +151,80 @@ static void forget(struct jit *j) {
     j->lo = 0;
 }
 
-/* munmap of [lo, hi): regions entirely inside go (a partial unmap of a region is ignored: it stays) */
-void jit_unmap(uint64_t lo, uint64_t hi) {
+/* [lo, hi) taken out of region j: both views unmapped there, the entry shrunk or split in two. Not with the
+ * debugger's regions (never given back, nothing can be mapped over them): they stay as they are. */
+static void cut(struct jit *j, uint64_t lo, uint64_t hi) {
+    uint64_t s = lo > j->lo ? lo : j->lo, e = hi < j->hi ? hi : j->hi;
+    if (s >= e) return;
+    if (s == j->lo && e == j->hi) { forget(j); return; }
+    if (code_txm() && !getenv("LXL_FAKE_TXM")) return;
+    munmap(j->rw + (s - j->lo), e - s);
+    munmap((void *)(uintptr_t)s, e - s);
+    if (s > j->lo && e < j->hi) {   /* the middle: the part above becomes its own entry */
+        struct jit *k = add((uint8_t *)(uintptr_t)e, j->rw + (e - j->lo), j->hi - e);
+        if (k) {
+            k->owner = j->owner;
+            n_regions--;   /* (not a new one) */
+            region_bytes -= j->hi - e;
+        }
+        __atomic_store_n(&j->hi, s, __ATOMIC_RELEASE);
+    } else if (s == j->lo) {
+        j->rw += e - j->lo;
+        j->lo = e;
+    } else __atomic_store_n(&j->hi, s, __ATOMIC_RELEASE);
+}
+
+/* munmap of [lo, hi): the JIT memory in it goes (cut). Writes the parts of [lo, hi) that are not JIT memory into
+ * holes (up to max, as lo/hi pairs): the caller unmaps those. */
+static int holes_of(uint64_t lo, uint64_t hi, uint64_t (*holes)[2], int max) {
+    int n = 0;
+    for (uint64_t a = lo; a < hi && n < max; ) {
+        struct jit *j = jit_of(a, 1);
+        if (j) { a = j->hi; continue; }
+        uint64_t e = next_region(a, hi);
+        holes[n][0] = a;
+        holes[n][1] = e;
+        n++;
+        a = e;
+    }
+    return n;
+}
+int jit_holes(uint64_t lo, uint64_t hi, uint64_t (*holes)[2], int max) {
     pthread_mutex_lock(&lock);
-    for (int i = 0; i < njit; i++)
-        if (jits[i].hi && jits[i].lo >= lo && jits[i].hi <= hi) forget(&jits[i]);
+    int n = holes_of(lo, hi, holes, max);
     pthread_mutex_unlock(&lock);
+    return n;
+}
+int jit_unmap(uint64_t lo, uint64_t hi, uint64_t (*holes)[2], int max) {
+    pthread_mutex_lock(&lock);
+    int k = njit;   /* (cut may add an entry at the end: it lies above hi) */
+    for (int i = 0; i < k; i++)
+        if (jits[i].hi && jits[i].lo < hi && jits[i].hi > lo) cut(&jits[i], lo, hi);
+    int n = holes_of(lo, hi, holes, max);
+    pthread_mutex_unlock(&lock);
+    return n;
+}
+
+/* write n bytes at ea (JIT memory) through the aliases; 0: some of it is not JIT memory */
+int jit_write(uint64_t ea, const void *data, size_t n) {
+    for (size_t i = 0; i < n; ) {
+        struct jit *k = jit_of(ea + i, 1);
+        if (!k) return 0;
+        size_t m = k->hi - (ea + i) < n - i ? (size_t)(k->hi - (ea + i)) : n - i;
+        memcpy(k->rw + (ea + i - k->lo), (const uint8_t *)data + i, m);
+        i += m;
+    }
+    return 1;
+}
+
+/* whether [lo, hi) is all JIT memory (mprotect, or an uncommit mapped over it, leave it as it is) */
+int jit_covers(uint64_t lo, uint64_t hi) {
+    for (uint64_t a = lo; a < hi; ) {
+        struct jit *j = jit_of(a, 1);
+        if (!j) return 0;
+        a = j->hi;
+    }
+    return 1;
 }
 
 void jit_release_mm(int owner) {
@@ -87,7 +234,9 @@ void jit_release_mm(int owner) {
     pthread_mutex_unlock(&lock);
 }
 
-void jit_stats(long *stores, long *zva) { *stores = n_stores; *zva = n_zva; }
+void jit_stats(long *stores, long *zva, long *regions, long *recommits, uint64_t *bytes) {
+    *stores = n_stores; *zva = n_zva; *regions = n_regions; *recommits = n_recommits; *bytes = region_bytes;
+}
 
 /* ---- emulating one store into a JIT region ---- */
 static uint64_t sext(uint64_t v, int bits) { return (uint64_t)((int64_t)(v << (64 - bits)) >> (64 - bits)); }
@@ -95,16 +244,6 @@ static uint64_t rx_(struct lxl_fault *f, int r) { return r == 31 ? 0 : f->x[r]; 
 static uint64_t rb_(struct lxl_fault *f, int r) { return r == 31 ? f->sp : f->x[r]; }       /* base: 31 is sp */
 static void setb(struct lxl_fault *f, int r, uint64_t v) { if (r == 31) f->sp = v; else f->x[r] = v; }
 static void setx(struct lxl_fault *f, int r, uint64_t v) { if (r != 31) f->x[r] = v; }
-
-static int put(uint64_t ea, const void *data, unsigned n) {
-    struct jit *j = jit_of(ea, n);
-    if (!j) return 0;
-    uint8_t *w = j->rw + (ea - j->lo);
-    if (n == 4 && !(ea & 3)) { uint32_t v; memcpy(&v, data, 4); __atomic_store_n((uint32_t *)w, v, __ATOMIC_RELEASE); }
-    else if (n == 8 && !(ea & 7)) { uint64_t v; memcpy(&v, data, 8); __atomic_store_n((uint64_t *)w, v, __ATOMIC_RELEASE); }
-    else memcpy(w, data, n);
-    return 1;
-}
 
 /* the bytes of register r (general or SIMD) for an n-byte store */
 static int reg_bytes(struct lxl_fault *f, int v, int r, unsigned n, uint8_t *out) {
@@ -228,7 +367,21 @@ static int emulate(uint32_t i, struct lxl_fault *f) {
 
 /* Faults lxl handles itself, from the host signal handler or the Mach exception handler. 1: handled, f changed
  * (the thread continues with it). */
+/* CTR_EL0 as Linux programs read it (cache line sizes for their cache maintenance: __clear_cache, HotSpot). Linux
+ * lets them; Apple traps the read (SIGILL). Lines of 64 bytes (Apple's are 128: smaller is safe, the loops only do
+ * some lines twice), PIPT instruction cache, IDC/DIC not set (so they do clean and invalidate). */
+#define CTR_EL0_VALUE 0x8444C004ull
+
 int lxl_fault_hook(struct lxl_fault *f) {
+    if (f->sig == 4 && f->pc && !(f->pc & 3)) {   /* an instruction Apple does not allow in user mode */
+        uint32_t insn;
+        memcpy(&insn, (const void *)(uintptr_t)f->pc, 4);
+        if ((insn & 0xffffffe0u) == 0xd53b0020u) {   /* mrs xt, ctr_el0 */
+            setx(f, insn & 31, CTR_EL0_VALUE);
+            f->pc += 4;
+            return 1;
+        }
+    }
     if (f->pc == (uint64_t)(uintptr_t)lxl_resume_trap) {   /* lxl_resume_exact: every register from regs (x0) */
         const struct regs *r = (const struct regs *)(uintptr_t)f->x[0];
         uint64_t sp = f->x[1], pc = f->x[2];

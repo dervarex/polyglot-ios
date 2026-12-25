@@ -1,6 +1,6 @@
 {
-  "description": "OpenJDK 25 (Debian) with the Zero VM, an interpreter: the iPad allows no JIT. Works, slowly.",
+  "description": "OpenJDK 25 (Debian) with HotSpot's JIT compilers, built for the iPad (x18 reserved; lxl gives it JIT memory). `java -zero` runs the Zero interpreter instead.",
   "install": "ios/install.sh",
-  "check": "javac -version 2>&1 | grep -q '^javac 25' && java -version 2>&1 | grep -q 'Zero VM'",
+  "check": "javac -version 2>&1 | grep -q '^javac 25' && java -version 2>&1 | grep -Eq 'polyglot-r18|Zero VM'",
   "uninstall": "ios/uninstall.sh"
 }

@@ -1,7 +1,9 @@
 /* JIT memory as the JVM uses it: a PROT_NONE reservation, part of it committed write+exec with MAP_FIXED, code
  * written where it runs (memcpy, single stores, every store kind lxl emulates, atomics, memset), run on another
  * thread while it is patched, and many single instruction writes timed (what the JVM's assembler does).
- * Under lxl the region is executable and written through an alias (src/jit.c). Prints "jit: ok". */
+ * Also HotSpot's code cache commits (64 KB steps, a store over two of them, uncommit and commit again) and its
+ * start check (mprotect to write+exec). Under lxl the region is executable and written through an alias
+ * (src/jit.c). Prints "jit: ok". */
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <stdint.h>
@@ -103,6 +105,40 @@ int main(void) {
     flush(e, 4u * n);
     double t1 = now();
     CHECK(((fn)(uintptr_t)(e + 2468))() == 2468, "generated function runs");
+
+    /* HotSpot's way: commits of 64 KB one after another in a big reservation (lxl grows a region ahead), a
+     * 16-byte store over the boundary of two commits, an uncommit (PROT_NONE over it) and a commit again (zeros) */
+    size_t big = 16u << 20;
+    uint8_t *rv = mmap(NULL, big, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    int okc = 1;
+    for (int i = 0; i < 8; i++)
+        okc &= mmap(rv + i * 65536, 65536, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == rv + i * 65536;
+    CHECK(okc, "8 commits of 64 KB in a 16 MB reservation");
+    uint8_t *edge = rv + 65536 - 8;
+    __asm__ volatile("stp %1, %2, [%0]" :: "r"(edge), "r"(v), "r"(w) : "memory");
+    CHECK(*(uint64_t *)edge == v && *(uint64_t *)(edge + 8) == w, "a 16-byte store over the boundary of two commits");
+    memset(rv + 131072, 0x5a, 65536);
+    CHECK(mmap(rv + 131072, 65536, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) == rv + 131072, "uncommit");
+    CHECK(mmap(rv + 131072, 65536, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == rv + 131072 &&
+          rv[131072] == 0 && rv[131072 + 65535] == 0, "commit again: zeros");
+    uint32_t *g = (uint32_t *)(rv + 7 * 65536);
+    g[0] = movw0(99);
+    g[1] = RET;
+    flush(g, 8);
+    CHECK(((fn)(uintptr_t)g)() == 99, "code in the last commit runs");
+    CHECK(munmap(rv, big) == 0, "munmap of the reservation");
+
+    /* HotSpot's start check: an ordinary page made write+exec with mprotect keeps what it held, and runs */
+    uint32_t *pm = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    pm[0] = movw0(55);
+    pm[1] = RET;
+    CHECK(mprotect(pm, 4096, PROT_READ | PROT_WRITE | PROT_EXEC) == 0, "mprotect to write+exec");
+    flush(pm, 8);
+    CHECK(((fn)(uintptr_t)pm)() == 55, "and the code in it runs");
+    pm[0] = movw0(56);
+    flush(pm, 4);
+    CHECK(((fn)(uintptr_t)pm)() == 56, "and can be patched");
+    CHECK(munmap(pm, 4096) == 0, "munmap of it");
 
     CHECK(munmap(code, sz) == 0, "munmap");
     uint8_t *again = mmap(code, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);

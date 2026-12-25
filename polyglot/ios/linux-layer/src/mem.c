@@ -9,6 +9,7 @@
 #include <mach/mach.h>
 #endif
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -137,6 +138,40 @@ int mem_host_mapped(uint64_t lo, uint64_t hi) {
         a = end;
     }
     return 1;
+#endif
+}
+
+/* how far from lo (up to hi) the host's memory is mapped with no access at all (a program's reservation, as the
+ * JVM's code cache is before it commits it): the first address that is not, or hi */
+uint64_t mem_host_none_until(uint64_t lo, uint64_t hi) {
+#ifdef __APPLE__
+    vm_address_t a = (vm_address_t)lo;
+    while (a < hi) {
+        vm_address_t at = a;
+        vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t obj = MACH_PORT_NULL;
+        if (vm_region_64(mach_task_self(), &at, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS)
+            return a;
+        if (at > a || info.protection != VM_PROT_NONE) return a;
+        a = at + size;
+    }
+    return hi;
+#else
+    FILE *f = fopen("/proc/self/maps", "r");
+    if (!f) return lo;
+    uint64_t a = lo;
+    char line[512];
+    while (a < hi && fgets(line, sizeof line, f)) {
+        unsigned long long s, e;
+        char perms[8] = "";
+        if (sscanf(line, "%llx-%llx %7s", &s, &e, perms) != 3 || e <= a) continue;
+        if (s > a || strncmp(perms, "---", 3)) break;
+        a = e;
+    }
+    fclose(f);
+    return a < hi ? a : hi;
 #endif
 }
 

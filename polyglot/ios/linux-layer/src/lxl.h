@@ -53,12 +53,15 @@ void lxl_fault_entry(void);                /* entry.S: x0 = fault record on the 
 _Noreturn void sys_fault(struct lxl_fault *f, struct regs *g);   /* sys.c: the program's handler, or it ends */
 _Noreturn void lxl_resume_exact(struct regs *r, uint64_t sp, uint64_t pc);   /* entry.S: every register */
 extern char lxl_resume_trap[];
-uint64_t jit_map(uint64_t addr, size_t len, int fixed);   /* 0: failed */
+uint64_t jit_map(uint64_t addr, size_t len, int fixed, int grow);   /* 0: failed; grow: a commit (jit.c GROW) */
+int jit_write(uint64_t ea, const void *data, size_t n);
 int jit_overlaps(uint64_t lo, uint64_t hi);
-void jit_unmap(uint64_t lo, uint64_t hi);
+int jit_unmap(uint64_t lo, uint64_t hi, uint64_t (*holes)[2], int max);   /* holes: the rest, to unmap */
+int jit_covers(uint64_t lo, uint64_t hi);
+int jit_holes(uint64_t lo, uint64_t hi, uint64_t (*holes)[2], int max);   /* the parts that are not JIT memory */
 void jit_release_mm(int owner);                            /* -1: all */
 int jit_fault(struct lxl_fault *f);                        /* 1: a store into a JIT region, done */
-void jit_stats(long *stores, long *zva);
+void jit_stats(long *stores, long *zva, long *regions, long *recommits, uint64_t *bytes);
 int code_map_file(uint8_t *addr, size_t mlen, int fd, uint64_t off, size_t filelen, const char *name, int prot);
 void code_reset(int release);         /* session ended: everything */
 void code_release_mm(int owner);     /* one memory space is given back */
@@ -93,6 +96,7 @@ void mem_set_save(uint64_t lo, uint64_t hi, int save);    /* after mprotect */
 void mem_untrack(uint64_t lo, uint64_t hi);
 int mem_range_of(uint64_t a, uint64_t *lo, uint64_t *hi);
 int mem_host_mapped(uint64_t lo, uint64_t hi);   /* all of it mapped in the host (mincore's ENOMEM) */
+uint64_t mem_host_none_until(uint64_t lo, uint64_t hi);   /* end of the no-access mapping from lo (or hi) */
 uint64_t mem_release(int owner);   /* -1: all */
 uint64_t mem_release_all(void);
 struct mem_snap;   /* fork: a copy of a memory space's writable memory (minus skip windows, pairs lo, hi) */
