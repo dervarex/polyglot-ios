@@ -3,9 +3,10 @@
 # and pushes it as one commit, so the Mac runs are free there (standard runners cost nothing in public repos).
 # Only committed files are copied (git archive HEAD), and only these paths: never .env, knowledge/ or other projects.
 #
-#   polyglot/ios/public/sync.sh [--mirror DIR] [--run lxl,app,e2e] [--only rust,c]
+#   polyglot/ios/public/sync.sh [--mirror DIR] [--run lxl,app,e2e] [--only rust,c] [--txm]
 #     --mirror  clone of dervarex/polyglot-ios (default /home/user/polyglot-ios)
-#     --run     workflows to start after the push (lxl, app, e2e, jvm); --only: languages for the e2e run
+#     --run     workflows to start after the push (lxl, app, e2e, jvm); --only: languages for the e2e run;
+#     --txm: the e2e run with code memory as on the iPad (LXL_FAKE_TXM=1)
 #   SESSION_URL=<claude session link> adds a Claude-Session trailer to the commit
 # Docs: polyglot/ios/docs/build.md#mac-runs-through-the-public-mirror
 set -euo pipefail
@@ -15,6 +16,7 @@ while [ $# -gt 0 ]; do
     --mirror) MIRROR=$2; shift 2 ;;
     --run) RUN=$2; shift 2 ;;
     --only) ONLY=$2; shift 2 ;;
+    --txm) TXM=1; shift ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -65,8 +67,8 @@ for w in ${RUN//,/ }; do
     jvm) f=polyglot-jvm.yml ;;
     *) echo "unknown workflow $w (lxl, app, e2e, jvm)" >&2; exit 2 ;;
   esac
-  if [ "$w" = e2e ] && [ -n "$ONLY" ]; then
-    gh api -X POST "repos/dervarex/polyglot-ios/actions/workflows/$f/dispatches" -f ref=main -f "inputs[only]=$ONLY"
+  if [ "$w" = e2e ]; then
+    gh api -X POST "repos/dervarex/polyglot-ios/actions/workflows/$f/dispatches" -f ref=main -f "inputs[only]=${ONLY:-}" -f "inputs[txm]=${TXM:-}"
   else
     gh api -X POST "repos/dervarex/polyglot-ios/actions/workflows/$f/dispatches" -f ref=main
   fi

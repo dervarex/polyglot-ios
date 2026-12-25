@@ -55,6 +55,10 @@ _Noreturn void lxl_resume_exact(struct regs *r, uint64_t sp, uint64_t pc);   /* 
 extern char lxl_resume_trap[];
 uint64_t jit_map(uint64_t addr, size_t len, int fixed, int grow);   /* 0: failed; grow: a commit (jit.c GROW) */
 int jit_write(uint64_t ea, const void *data, size_t n);
+void jit_top_sites(void);
+int code_patch_store(uint64_t pc, uint32_t w, int owner);   /* code.c: a store site into JIT memory -> a stub */
+long code_store_sites(void);
+long code_x18_scan(const uint8_t *lo, const uint8_t *hi, int show);   /* LXL_STATS: where the stores into JIT memory came from */
 int jit_overlaps(uint64_t lo, uint64_t hi);
 int jit_unmap(uint64_t lo, uint64_t hi, uint64_t (*holes)[2], int max);   /* holes: the rest, to unmap */
 int jit_covers(uint64_t lo, uint64_t hi);

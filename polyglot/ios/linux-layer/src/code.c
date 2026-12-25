@@ -474,8 +474,11 @@ static uint8_t *map_free_at(uint8_t *addr, size_t len) {
 #endif
 }
 
-static uint8_t *stub_space(uint8_t *site, size_t bytes) {
-    int owner = sys_mm_id();
+static uint8_t *stub_space_for(uint8_t *site, size_t bytes, int owner);
+static uint8_t *stub_space(uint8_t *site, size_t bytes) { return stub_space_for(site, bytes, sys_mm_id()); }
+/* owner: the memory space whose pools may be used (the patching thread may be another one: a Mach exception
+ * handler patching a store site) */
+static uint8_t *stub_space_for(uint8_t *site, size_t bytes, int owner) {
     for (int i = 0; i < npools; i++) {
         struct pool *p = &pools[i];
         if (p->owner != owner || p->state == 2 || p->size - p->used < bytes) continue;
@@ -493,7 +496,7 @@ static uint8_t *stub_space(uint8_t *site, size_t bytes) {
             if (!m) continue;
             if (reach(m, site) && reach(m + POOL_NEW, site)) {
                 mem_track((uint64_t)(uintptr_t)m, (uint64_t)(uintptr_t)m + POOL_NEW);
-                pools[npools] = (struct pool){ m, POOL_NEW, bytes, 1, 0, sys_mm_id() };
+                pools[npools] = (struct pool){ m, POOL_NEW, bytes, 1, 0, owner };
                 npools++;
                 return m;
             }
@@ -549,6 +552,8 @@ struct stub {
     int nfix;
     uint64_t literal;
     int literal_at;                                         /* index of an 8-byte literal (svc stub) or -1 */
+    uint64_t literal2;
+    int literal2_at;                                        /* a second one (store stubs) or 0 */
 };
 
 static void emit(struct stub *s, uint32_t w) { s->w[s->n++] = w; }
@@ -580,17 +585,21 @@ static uint32_t str_slot(unsigned t, unsigned n, uint32_t off) { return 0xF90000
 #define LDUR_S(r) (0xF85003E0u | (r))
 #define LDUR_R(r) (0xF85083E0u | (r))
 
-static int install(uint32_t *site, struct stub *s) {   /* 0, or -2: no stub memory in reach */
+static uint32_t *install_for(uint32_t *site, struct stub *s, int owner) {   /* the stub, or NULL: no memory in reach */
     size_t bytes = round_up((size_t)s->n * 4, 8);
-    uint8_t *mem = stub_space((uint8_t *)site, bytes);
-    if (!mem) return -2;
+    uint8_t *mem = stub_space_for((uint8_t *)site, bytes, owner);
+    if (!mem) return NULL;
     uint32_t *out = (uint32_t *)mem, *w = wp(out);   /* addresses are out's; the bytes go to w */
     memcpy(w, s->w, (size_t)s->n * 4);
     for (int i = 0; i < s->nfix; i++)
         w[s->fix[i].at] = b_to((uint64_t)(uintptr_t)&out[s->fix[i].at], s->fix[i].target);
     if (s->literal_at >= 0) memcpy(&w[s->literal_at], &s->literal, 8);
-    *(uint32_t *)wp(site) = b_to((uint64_t)(uintptr_t)site, (uint64_t)(uintptr_t)out);
-    return 0;
+    if (s->literal2_at > 0) memcpy(&w[s->literal2_at], &s->literal2, 8);
+    __atomic_store_n((uint32_t *)wp(site), b_to((uint64_t)(uintptr_t)site, (uint64_t)(uintptr_t)out), __ATOMIC_RELEASE);
+    return out;
+}
+static int install(uint32_t *site, struct stub *s) {   /* 0, or -2: no stub memory in reach */
+    return install_for(site, s, sys_mm_id()) ? 0 : -2;
 }
 
 /* ---- x18 ---- */
@@ -1114,6 +1123,131 @@ static int scan(uint8_t *lo, uint8_t *hi, const char *name, const struct fns *fn
 
 /* Patch the code of file `fd` mapped so that file offset F is at file0 + F; only offsets [flo, fhi) are mapped
  * (and writable now). Only executable sections are scanned; without section headers the whole range is. */
+/* ---- store sites into JIT memory (jit.c) ----
+ * A program instruction that stored into JIT memory (and was done by jit_fault) is replaced by a branch to a
+ * stub that does the same store at the alias: it computes the address from the instruction's operands,
+ * lxl_jit_xlate (entry.S) turns it into the alias if it is JIT memory, and the original store runs there with
+ * the same data registers; writeback as the instruction had it. HotSpot's assembler and copies then run at full
+ * speed instead of one Mach exception per store (19.5 us on the Mac). Only with TXM (the library code has a
+ * writable alias; other threads may run it meanwhile: the branch is one aligned 4-byte write). Plain stores
+ * only: exclusives, atomics, store-release and stores relative to sp keep the fault path. */
+extern void lxl_jit_xlate(void);
+extern uint64_t *lxl_jit_xtab;
+static long n_store_sites;
+static int saved_at(unsigned r) { return r == 16 ? 0 : r == 17 ? 8 : 16; }   /* the stub's slots: x16 x17 x30 */
+static int scratch(unsigned r) { return r == 16 || r == 17 || r == 30; }
+static uint32_t ldr_sp(unsigned t, int off) { return 0xF9400000u | (uint32_t)(off / 8) << 10 | 31u << 5 | t; }
+static int emit_addi(struct stub *s, unsigned d, unsigned n, int64_t v) {   /* xd = xn + v (n, d not sp) */
+    uint32_t op = v < 0 ? 0xD1000000u : 0x91000000u;
+    uint64_t a = v < 0 ? (uint64_t)-v : (uint64_t)v;
+    if (a >= (1u << 24)) return -1;
+    unsigned lo = a & 0xFFF, hi = (unsigned)(a >> 12);
+    if (hi) { emit(s, op | 1u << 22 | hi << 10 | n << 5 | d); n = d; }
+    if (lo || !hi) emit(s, op | lo << 10 | n << 5 | d);
+    return 0;
+}
+static int store_stub(struct stub *st, uint32_t w, uint64_t back) {
+    unsigned V = (w >> 26) & 1, rt = w & 31, rn = (w >> 5) & 31, rt2 = 0, rm = 0, option = 0, S = 0, scale = 0;
+    int64_t imm = 0;
+    int pair = 0, wb = 0, regoff = 0;   /* wb: 1 pre-index, 2 post-index */
+    if ((w & 0x3B000000u) == 0x39000000u || (w & 0x3B200000u) == 0x38000000u || (w & 0x3B200C00u) == 0x38200800u) {
+        unsigned opc = (w >> 22) & 3, size = w >> 30;
+        if (!(opc == 0 || (V && opc == 2 && size == 0))) return -1;   /* stores only */
+        scale = V && opc == 2 ? 4 : size;
+        if ((w & 0x3B000000u) == 0x39000000u) imm = (int64_t)(((w >> 10) & 0xFFF) << scale);
+        else if ((w & 0x3B200000u) == 0x38000000u) {
+            unsigned idx = (w >> 10) & 3;
+            if (idx == 2) return -1;   /* unprivileged */
+            imm = sext((w >> 12) & 0x1FF, 9);
+            wb = idx == 3 ? 1 : idx == 1 ? 2 : 0;
+        } else { rm = (w >> 16) & 31; option = (w >> 13) & 7; S = (w >> 12) & 1; regoff = 1; if (!(option & 2)) return -1; }
+    } else if ((w & 0x3A000000u) == 0x28000000u) {
+        unsigned opc = w >> 30, idx = (w >> 23) & 3;
+        if ((w >> 22) & 1) return -1;                      /* loads */
+        if (opc == 3 || (!V && opc == 1)) return -1;       /* (STGP) */
+        scale = V ? 2 + opc : 2 + (opc >> 1);
+        rt2 = (w >> 10) & 31;
+        imm = sext((w >> 15) & 0x7F, 7) * (1 << scale);
+        wb = idx == 3 ? 1 : idx == 1 ? 2 : 0;
+        pair = 1;
+    } else return -1;
+    if (rn == 31) return -1;                               /* relative to sp: never into JIT memory */
+    if (wb && !V && (rn == rt || (pair && rn == rt2))) return -1;
+    emit(st, 0xA9BE47F0u);                                 /* stp x16, x17, [sp, #-32]! */
+    emit(st, 0xD53B4210u);                                 /* mrs x16, nzcv */
+    emit(st, 0xA90143FEu);                                 /* stp x30, x16, [sp, #16] */
+    unsigned b = rn;
+    if (scratch(rn)) { emit(st, ldr_sp(16, saved_at(rn))); b = 16; }
+    if (regoff) {
+        unsigned m = rm;
+        if (scratch(rm)) { emit(st, ldr_sp(17, saved_at(rm))); m = 17; }
+        emit(st, 0x8B200000u | m << 16 | option << 13 | (S ? scale : 0) << 10 | b << 5 | 16);   /* add x16, xb, rm, ext #s */
+    } else if (emit_addi(st, 16, b, wb == 2 ? 0 : imm) != 0) return -1;
+    int lit_ldr = st->n;
+    emit(st, 0);                                           /* ldr x17, =&lxl_jit_xtab (below) */
+    emit(st, 0);                                           /* ldr x30, =lxl_jit_xlate */
+    emit(st, 0xD63F03C0u);                                 /* blr x30 */
+    unsigned t1 = rt, t2 = rt2;
+    if (!V && scratch(rt)) { emit(st, ldr_sp(17, saved_at(rt))); t1 = 17; }
+    if (!V && pair && scratch(rt2)) { emit(st, ldr_sp(30, saved_at(rt2))); t2 = 30; }
+    if (pair) emit(st, (w & (3u << 30 | 1u << 26)) | 0x29000000u | t2 << 10 | 16u << 5 | t1);   /* stp t1, t2, [x16] */
+    else emit(st, (w & (3u << 30 | 1u << 26 | 3u << 22)) | 0x39000000u | 16u << 5 | t1);        /* str t1, [x16] */
+    emit(st, 0xA94143FEu);                                 /* ldp x30, x16, [sp, #16] */
+    emit(st, 0xD51B4210u);                                 /* msr nzcv, x16 */
+    emit(st, 0xA8C247F0u);                                 /* ldp x16, x17, [sp], #32 */
+    if (wb && emit_addi(st, rn, rn, imm) != 0) return -1;
+    emit_b(st, back);
+    if (st->n & 1) emit(st, 0xD503201Fu);                  /* nop: literals 8-aligned (stubs start so) */
+    st->literal_at = st->n;
+    st->literal = (uint64_t)(uintptr_t)&lxl_jit_xtab;
+    st->literal2_at = st->n + 2;
+    st->literal2 = (uint64_t)(uintptr_t)&lxl_jit_xlate;
+    st->w[lit_ldr] = 0x58000000u | (uint32_t)((st->literal_at - lit_ldr) & 0x7FFFF) << 5 | 17;
+    st->w[lit_ldr + 1] = 0x58000000u | (uint32_t)((st->literal2_at - (lit_ldr + 1)) & 0x7FFFF) << 5 | 30;
+    st->n += 4;
+    return 0;
+}
+
+/* the store at pc (instruction w) went into JIT memory of memory space owner: patch it (0) or not (-1) */
+int code_patch_store(uint64_t pc, uint32_t w, int owner) {
+    if (!txm) return -1;
+    pthread_once(&big_once, big_init);
+    if (pthread_mutex_trylock(&big) != 0) return -1;   /* (busy: the next fault there tries again) */
+    int r = -1;
+    uint32_t *site = (uint32_t *)(uintptr_t)pc;
+    int in_pool = 0;
+    for (int i = 0; i < npools && !in_pool; i++)
+        in_pool = pc >= (uint64_t)(uintptr_t)pools[i].lo && pc < (uint64_t)(uintptr_t)pools[i].lo + pools[i].size;
+    if (!in_pool && code_in_arena(site, 4) && __atomic_load_n(site, __ATOMIC_ACQUIRE) == w) {
+        struct stub st = { .n = 0, .nfix = 0, .literal_at = -1, .literal2_at = 0 };
+        uint32_t *out;
+        if (store_stub(&st, w, pc + 4) == 0 && (out = install_for(site, &st, owner))) {
+            __builtin___clear_cache((char *)out, (char *)(out + st.n));
+            __builtin___clear_cache((char *)site, (char *)(site + 1));
+            n_store_sites++;
+            r = 0;
+        }
+    }
+    ul();
+    return r;
+}
+long code_store_sites(void) { return n_store_sites; }
+
+/* LXL_JIT_X18 (debugging): instructions in generated code that name x18, which Apple clears (HotSpot is built
+ * with x18 reserved; generated code using it would work under qemu and fail on Apple). Data between the code
+ * decodes too: the list says what to look at, it does not prove anything. */
+long code_x18_scan(const uint8_t *lo, const uint8_t *hi, int show) {
+    long n = 0;
+    for (const uint32_t *w = (const uint32_t *)lo; (const uint8_t *)(w + 1) <= hi; w++) {
+        uint32_t v = *w;
+        if (!v || ((v & 31) != 18 && ((v >> 5) & 31) != 18 && ((v >> 10) & 31) != 18 && ((v >> 16) & 31) != 18)) continue;
+        char mn[32] = "?", ops[160] = "";
+        if (disasm(v, (uint64_t)(uintptr_t)w, mn, ops) != 0 || !reg_in(ops, 18)) continue;
+        if (n++ < show) lxl_log("  x18 in generated code at %#llx: %08x %s %s", (unsigned long long)(uintptr_t)w, v, mn, ops);
+    }
+    return n;
+}
+
 int code_patch(uint8_t *file0, uint64_t flo, uint64_t fhi, int fd, const char *name) {
     Elf64_Ehdr eh;
     int total = 0, sections = 0;

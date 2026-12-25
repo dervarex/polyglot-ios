@@ -430,7 +430,9 @@ int lxl_run(const struct lxl_run_opts *o) {
         uint64_t jb;
         jit_stats(&js, &jz, &jr, &jc, &jb);
         if (jr) lxl_log("JIT memory: %ld regions, %llu MB; %ld stores and %ld dc zva done through the alias; %ld commits "
-                        "into existing regions", jr, (unsigned long long)(jb >> 20), js, jz, jc);
+                        "into existing regions; %ld store places patched", jr, (unsigned long long)(jb >> 20), js, jz, jc,
+                        code_store_sites());
+        if (js) jit_top_sites();
         if (code_txm()) {
             struct code_txm_stats t;
             code_txm_stats(&t);

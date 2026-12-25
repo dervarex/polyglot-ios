@@ -24,6 +24,29 @@ static int njit;   /* (entries are only added under the lock; the fault path rea
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static long n_stores, n_zva, n_regions, n_recommits;
 static uint64_t region_bytes;
+static int stats_on = -1;   /* LXL_STATS: count store sites (set in jit_map: getenv is no call for a fault handler) */
+static int patch_on = 1;    /* store sites into JIT memory get a stub (code_patch_store); LXL_NO_STORE_PATCH=1: not */
+
+/* what the store stubs read (lxl_jit_xlate in entry.S): count, then {lo, size, alias - lo} per region. Rebuilt
+ * into the next of four buffers on every change and published with one pointer store, so a stub reading while
+ * it changes sees an older table: a region missing there makes the store fault, and jit_fault does it. */
+#define XN 64
+static uint64_t xtabs[4][1 + 3 * XN];
+static int xnext;
+uint64_t *lxl_jit_xtab = xtabs[0];
+static void publish(void) {   /* (under the lock) */
+    xnext = (xnext + 1) % 4;
+    uint64_t *t = xtabs[xnext], n = 0;
+    for (int i = 0; i < njit && n < XN; i++)
+        if (jits[i].hi) {
+            t[1 + 3 * n] = jits[i].lo;
+            t[2 + 3 * n] = jits[i].hi - jits[i].lo;
+            t[3 + 3 * n] = (uint64_t)(uintptr_t)jits[i].rw - jits[i].lo;
+            n++;
+        }
+    t[0] = n;
+    __atomic_store_n(&lxl_jit_xtab, t, __ATOMIC_RELEASE);
+}
 
 /* HotSpot commits its code cache in steps of tens of KB inside one reservation. Each region costs a debugger
  * call on the iPad and an entry here, so a commit inside the program's own no-access reservation gets a region
@@ -112,9 +135,14 @@ static struct jit *new_region(uint64_t at, size_t len) {   /* (under the lock) a
  * At a fixed address, parts already in regions are zeroed (a commit again after an uncommit), the rest gets new
  * regions, grown ahead into the program's reservation (GROW). */
 uint64_t jit_map(uint64_t addr, size_t len, int fixed, int grow) {
+    if (stats_on < 0) {
+        stats_on = getenv("LXL_STATS") != NULL;
+        patch_on = getenv("LXL_NO_STORE_PATCH") == NULL;
+    }
     pthread_mutex_lock(&lock);
     if (!fixed) {
         struct jit *j = new_region(0, len);
+        publish();
         pthread_mutex_unlock(&lock);
         return j ? j->lo : 0;
     }
@@ -135,9 +163,10 @@ uint64_t jit_map(uint64_t addr, size_t len, int fixed, int grow) {
             uint64_t far = mem_host_none_until(end, a + GROW);
             if (far == a + GROW) size = GROW;
         }
-        if (!new_region(a, size)) { pthread_mutex_unlock(&lock); return 0; }
+        if (!new_region(a, size)) { publish(); pthread_mutex_unlock(&lock); return 0; }
         a = stop;
     }
+    publish();
     pthread_mutex_unlock(&lock);
     return addr;
 }
@@ -200,6 +229,7 @@ int jit_unmap(uint64_t lo, uint64_t hi, uint64_t (*holes)[2], int max) {
     int k = njit;   /* (cut may add an entry at the end: it lies above hi) */
     for (int i = 0; i < k; i++)
         if (jits[i].hi && jits[i].lo < hi && jits[i].hi > lo) cut(&jits[i], lo, hi);
+    publish();
     int n = holes_of(lo, hi, holes, max);
     pthread_mutex_unlock(&lock);
     return n;
@@ -230,7 +260,13 @@ int jit_covers(uint64_t lo, uint64_t hi) {
 void jit_release_mm(int owner) {
     pthread_mutex_lock(&lock);
     for (int i = 0; i < njit; i++)
-        if (jits[i].hi && (owner < 0 || jits[i].owner == owner)) forget(&jits[i]);
+        if (jits[i].hi && (owner < 0 || jits[i].owner == owner)) {
+            if (getenv("LXL_JIT_X18") && mem_host_mapped(jits[i].lo, jits[i].hi))
+                lxl_log("JIT region %#llx-%#llx: %ld words that name x18", (unsigned long long)jits[i].lo, (unsigned long long)jits[i].hi,
+                        code_x18_scan((const uint8_t *)(uintptr_t)jits[i].lo, (const uint8_t *)(uintptr_t)jits[i].hi, 12));
+            forget(&jits[i]);
+        }
+    publish();
     pthread_mutex_unlock(&lock);
 }
 
@@ -395,13 +431,50 @@ int lxl_fault_hook(struct lxl_fault *f) {
 }
 
 /* A store into a JIT region: done through the alias. 1: handled, f->pc after it. */
+/* where the stores come from (LXL_STATS): pc -> count, open addressing, approximate under races */
+#define NSITE 4096
+static struct { uint64_t pc; long n; } sites[NSITE];
+static void count_site(uint64_t pc) {
+    for (unsigned i = (unsigned)(pc >> 2) * 2654435761u % NSITE, k = 0; k < 64; k++, i = (i + 1) % NSITE) {
+        uint64_t z = 0;
+        if (sites[i].pc == pc || __atomic_compare_exchange_n(&sites[i].pc, &z, pc, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) ||
+            sites[i].pc == pc) {
+            __atomic_add_fetch(&sites[i].n, 1, __ATOMIC_RELAXED);
+            return;
+        }
+    }
+}
+void jit_top_sites(void) {
+    long total = 0, nsites = 0;
+    for (int i = 0; i < NSITE; i++) if (sites[i].pc) { total += sites[i].n; nsites++; }
+    if (!nsites) return;
+    lxl_log("JIT stores came from %ld places; the busiest:", nsites);
+    for (int t = 0; t < 8; t++) {
+        int best = -1;
+        for (int i = 0; i < NSITE; i++) if (sites[i].pc && sites[i].n > 0 && (best < 0 || sites[i].n > sites[best].n)) best = i;
+        if (best < 0) break;
+        uint64_t off = 0;
+        const char *name = code_object_of(sites[best].pc, &off);
+        uint32_t insn = 0;   /* (the program may be gone already: its memory with it) */
+        if (mem_host_mapped(sites[best].pc, sites[best].pc + 4)) memcpy(&insn, (void *)(uintptr_t)sites[best].pc, 4);
+        lxl_log("  %ld (%.0f%%) at %s+%#llx: %08x", sites[best].n, 100.0 * sites[best].n / total, name ? name : "?",
+                (unsigned long long)off, insn);
+        sites[best].n = -sites[best].n;   /* (listed; put back below) */
+    }
+    for (int i = 0; i < NSITE; i++) if (sites[i].n < 0) sites[i].n = -sites[i].n;
+}
+
 int jit_fault(struct lxl_fault *f) {
     if (!__atomic_load_n(&njit, __ATOMIC_ACQUIRE) || (f->pc & 3)) return 0;
     if (f->sig != 11 && f->sig != 7) return 0;   /* SIGSEGV / SIGBUS, Linux numbers (a write to read+exec memory) */
     if (f->addr && !jit_of(f->addr, 1) && !jit_of(f->addr & ~63ull, 1)) return 0;
     uint32_t insn;
     memcpy(&insn, (void *)(uintptr_t)f->pc, 4);
+    uint64_t pc = f->pc;
+    struct jit *to = f->addr ? jit_of(f->addr, 1) : NULL;
     int r = emulate(insn, f);
+    if (r && stats_on) count_site(pc);
+    if (r && patch_on && to && !jit_of(pc, 4)) code_patch_store(pc, insn, to->owner);   /* next time no fault */
     if (!r && lxl_trace) lxl_log("JIT region write not emulated: %08x at %#llx (address %#llx)", insn, (unsigned long long)f->pc, (unsigned long long)f->addr);
     return r;
 }

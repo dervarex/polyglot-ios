@@ -181,6 +181,32 @@ SYM(lxl_resume_trap):
     udf     #0x6c78
 
     .p2align 4
+    .globl SYM(lxl_jit_xlate)
+/* For lxl's store stubs (code.c, code_patch_store): x16 = an address the program stores to, x17 = the address of
+ * jit.c's table pointer. If the address is JIT memory, x16 becomes the same byte in its writable alias. Table:
+ * count, then {lo, size, distance to the alias} per region. Changes only x16, x17 and the flags (the stub keeps
+ * them). An address missing from a table that is out of date stores to the read+exec view and faults: jit_fault
+ * then does it, so being out of date is never wrong. */
+SYM(lxl_jit_xlate):
+    stp     x12, x13, [sp, #-32]!
+    stp     x14, x15, [sp, #16]
+    ldr     x17, [x17]
+    ldr     x12, [x17], #8
+1:  cbz     x12, 3f
+    ldp     x13, x14, [x17]
+    sub     x15, x16, x13
+    cmp     x15, x14
+    b.lo    2f
+    add     x17, x17, #24
+    sub     x12, x12, #1
+    b       1b
+2:  ldr     x13, [x17, #16]
+    add     x16, x16, x13
+3:  ldp     x14, x15, [sp, #16]
+    ldp     x12, x13, [sp], #32
+    ret
+
+    .p2align 4
     .globl SYM(lxl_fault_entry)
 /* A program thread's fault, sent here on its host stack (main.c, mach.c) with x0 = the fault record (its general
  * registers) just above sp. Its FP/SIMD registers are still the program's: saved here, then sys_fault(f, regs). */

@@ -9,6 +9,9 @@ on:
       only:
         description: 'languages, comma-separated (empty: all)'
         default: ''
+      txm:
+        description: '1: code memory as on the iPad (LXL_FAKE_TXM=1: RX + writable alias; JIT store places get stubs)'
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -22,7 +25,10 @@ jobs:
             polyglot/ios
             polyglot/app/src/main/assets/languages
       - name: Languages end to end
-        run: polyglot/ios/e2e/ci.sh ${{ github.event.inputs.only && format('--only {0}', github.event.inputs.only) || '' }}
+        run: |
+          # (lxl only asks whether LXL_FAKE_TXM is set: an empty value would turn it on too)
+          if [ -n "${{ github.event.inputs.txm }}" ]; then export LXL_FAKE_TXM=1; fi
+          polyglot/ios/e2e/ci.sh ${{ github.event.inputs.only && format('--only {0}', github.event.inputs.only) || '' }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

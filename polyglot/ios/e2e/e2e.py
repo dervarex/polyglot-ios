@@ -131,6 +131,12 @@ class Lxl:
         except subprocess.TimeoutExpired as e:
             out, code = (e.stdout or b"").decode(errors="replace") + "\n(timed out)", -1
         dt = time.time() - t0
+        if code != 0:   # a JVM that crashed wrote its report into the root: it goes into the log (si_addr, registers, code)
+            for path in sorted(set(re.findall(r"# (/\S*hs_err_pid\d+\.log)", out)))[:2]:
+                try:
+                    out += f"\n==== {path}\n" + open(os.path.join(self.root, path.lstrip("/")), errors="replace").read()[:60000]
+                except OSError as e:
+                    out += f"\n==== {path}: {e}\n"
         if LOGS:
             safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", name)
             with open(os.path.join(LOGS, f"{len(os.listdir(LOGS)):03d}-{safe}.txt"), "w") as f:

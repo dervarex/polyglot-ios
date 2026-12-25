@@ -100,18 +100,14 @@ are case-sensitive, and Debian has files differing only in case). It then runs e
   every install needs it (without its `dpkg-deb` replacement, apt hangs at the first package).
 - One broken language can leave dpkg in a bad state for the next ones, so read the *first* FAIL.
 
-### Open: setup.sh hung on macOS (2026-12-24/25)
+### Solved: setup.sh hung on macOS (2026-12-24/25)
 
-Two Mac runs in a row (commits ac82c10, d081afb) hung in `setup.sh` with no output at all; the two runs before
-(715a8c1, e4e862e) passed it in 0.3 s. Under qemu it passed 20 of 20 times (4 s each, `--timeout` dump never
-needed). What the logs show: apt afterwards did not install recommends and found its DNS, so setup got past
-writing `/etc/resolv.conf` and `99polyglot`; it never printed dpkg-divert's "diverting ... is dangerous"
-warning. So it hung in one of: the `w` of the systemd pin (a here-document into `cat`), the pipeline
-`dpkg-divert --list ... | grep -q distrib`, or `dpkg-divert --add` before its warning. lxl's changes between
-the passing and the hanging runs were only sync_file_range, mincore and TIMER_ABSTIME, none of which these
-programs use, so it is most likely a timing race in lxl's process handling (fork, pipes, wait) that real
-cores hit more often than qemu. The next Mac run prints the thread dump; the app retries setup and writes the
-same dump into Settings → lxl log (`pg_dump`, `lxl_dump`) if a try runs out.
+Two Mac runs in a row hung in `setup.sh` with no output; under qemu it passed 20 of 20 times. The thread dump
+(lxl `--timeout`) showed `grep` calling `mincore` again and again, 16 MB further up each time. gnulib's c-stack
+finds its stack's end that way: it waits for ENOMEM. lxl's mincore said "mapped" for any address, so on the Mac
+it never stopped. Under qemu the loop ended for other reasons. Since commit ea3c485 lxl asks the host whether the
+range is mapped (`mem_host_mapped`: vm_region_64 on Apple, mincore on Linux); `test/misc.c` checks it. The next
+Mac run (51758688354) passed setup.
 
 ## The app: screenshots in demo mode
 

@@ -20,6 +20,42 @@ static uint32_t movw0(unsigned v) { return 0x52800000u | (v << 5); }   /* movz w
 static void flush(void *p, size_t n) { __builtin___clear_cache((char *)p, (char *)p + n); }
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 
+/* every store kind into code memory; round: which call (values differ) */
+static void kinds(uint8_t *d, uint64_t v, uint64_t w, int round) {
+    char what[64];
+    memset(d, 0, 512);
+    __asm__ volatile("strb %w1, [%0]\n\tstrh %w1, [%0, #2]\n\tstr %w1, [%0, #4]\n\tstr %1, [%0, #8]\n\tstp %1, %1, [%0, #16]"
+                     :: "r"(d), "r"(w) : "memory");
+    snprintf(what, sizeof what, "strb/strh/str/stp (round %d)", round);
+    CHECK(d[0] == (uint8_t)w && *(uint16_t *)(d + 2) == (uint16_t)w && *(uint32_t *)(d + 4) == (uint32_t)w &&
+          *(uint64_t *)(d + 8) == w && *(uint64_t *)(d + 16) == w && *(uint64_t *)(d + 24) == w, what);
+    uint8_t *p = d + 64;
+    __asm__ volatile("stp %1, %1, [%0, #16]!\n\tstr %2, [%0], #8\n\tstur %2, [%0, #23]" : "+r"(p) : "r"(v), "r"(w) : "memory");
+    snprintf(what, sizeof what, "pre/post-index (base written back), unscaled (round %d)", round);
+    CHECK(p == d + 88 && *(uint64_t *)(d + 80) == w && *(uint64_t *)(d + 88) == v && *(uint64_t *)(d + 111) == w, what);
+    uint64_t idx = 37;
+    __asm__ volatile("str %w1, [%0, %2, lsl #2]" :: "r"(d), "r"((uint32_t)v), "r"(idx) : "memory");
+    snprintf(what, sizeof what, "register-offset store (round %d)", round);
+    CHECK(*(uint32_t *)(d + 148) == (uint32_t)v, what);
+    uint8_t q[32];
+    for (int i = 0; i < 32; i++) q[i] = (uint8_t)(i * 7 + 1 + round);
+    __asm__ volatile("ldp q0, q1, [%1]\n\tstr q0, [%0, #256]\n\tstp q0, q1, [%0, #288]\n\tstr d1, [%0, #320]"
+                     :: "r"(d), "r"(q) : "v0", "v1", "memory");
+    snprintf(what, sizeof what, "SIMD stores (q, stp q, d) (round %d)", round);
+    CHECK(!memcmp(d + 256, q, 16) && !memcmp(d + 288, q, 32) && !memcmp(d + 320, q + 16, 8), what);
+    __asm__ volatile("stlr %1, [%0]" :: "r"(d + 400), "r"(v) : "memory");
+    snprintf(what, sizeof what, "store-release (round %d)", round);
+    CHECK(*(uint64_t *)(d + 400) == v, what);
+    /* the registers a stub uses itself (x16, x17, x30) as base and data, flags kept across the store */
+    uint64_t f0, f1;
+    __asm__ volatile("mov x16, %2\n\tmov x17, %3\n\tmov x9, x30\n\tmov x30, %4\n\tcmp x16, x16\n\t"
+                     "stp x17, x30, [x16]\n\tstr x30, [x16, #16]\n\tmrs %0, nzcv\n\tmov x30, x9\n\tmov %1, x16"
+                     : "=r"(f0), "=r"(f1) : "r"(d + 432), "r"(v), "r"(w) : "x9", "x16", "x17", "x30", "memory", "cc");
+    snprintf(what, sizeof what, "x16/x17/x30 as base and data, flags kept (round %d)", round);
+    CHECK(*(uint64_t *)(d + 432) == v && *(uint64_t *)(d + 440) == w && *(uint64_t *)(d + 448) == w &&
+          f1 == (uint64_t)(uintptr_t)(d + 432) && (f0 & 0x40000000u), what);
+}
+
 static volatile uint32_t *hot;
 static volatile int stop, last;
 static void *runner(void *a) {
@@ -44,28 +80,11 @@ int main(void) {
     flush(code, 4);
     CHECK(((fn)(uintptr_t)code)() == 7, "code patched with a 32-bit store runs");
 
-    /* every store kind */
+    /* every store kind, three times: lxl replaces a store place by a stub after its first store into JIT memory
+     * (TXM mode), so the second and third round go through the stubs */
+    for (int round = 0; round < 3; round++) kinds(code + 4096, 0xa1b2c3d4e5f60718ull + round, 0x1122334455667788ull ^ ((uint64_t)round << 40), round);
     uint8_t *d = code + 4096;
     uint64_t v = 0xa1b2c3d4e5f60718ull, w = 0x1122334455667788ull;
-    __asm__ volatile("strb %w1, [%0]\n\tstrh %w1, [%0, #2]\n\tstr %w1, [%0, #4]\n\tstr %1, [%0, #8]\n\tstp %1, %1, [%0, #16]"
-                     :: "r"(d), "r"(w) : "memory");
-    CHECK(d[0] == 0x88 && *(uint16_t *)(d + 2) == 0x7788 && *(uint32_t *)(d + 4) == 0x55667788u &&
-          *(uint64_t *)(d + 8) == w && *(uint64_t *)(d + 16) == w && *(uint64_t *)(d + 24) == w, "strb/strh/str/stp");
-    uint8_t *p = d + 64;
-    __asm__ volatile("stp %1, %1, [%0, #16]!\n\tstr %2, [%0], #8\n\tstur %2, [%0, #23]" : "+r"(p) : "r"(v), "r"(w) : "memory");
-    CHECK(p == d + 88 && *(uint64_t *)(d + 80) == w && *(uint64_t *)(d + 88) == v && *(uint64_t *)(d + 111) == w,
-          "pre-index, post-index (base written back) and unscaled stores");
-    uint64_t idx = 37;
-    __asm__ volatile("str %w1, [%0, %2, lsl #2]" :: "r"(d), "r"(0xdeadbeefu), "r"(idx) : "memory");
-    CHECK(*(uint32_t *)(d + 148) == 0xdeadbeefu, "register-offset store");
-    uint8_t q[32];
-    for (int i = 0; i < 32; i++) q[i] = (uint8_t)(i * 7 + 1);
-    __asm__ volatile("ldp q0, q1, [%1]\n\tstr q0, [%0, #256]\n\tstp q0, q1, [%0, #288]\n\tstr d1, [%0, #320]"
-                     :: "r"(d), "r"(q) : "v0", "v1", "memory");
-    CHECK(!memcmp(d + 256, q, 16) && !memcmp(d + 288, q, 32) && !memcmp(d + 320, q + 16, 8), "SIMD stores (q, stp q, d)");
-    __asm__ volatile("stlr %1, [%0]" :: "r"(d + 400), "r"(v) : "memory");
-    CHECK(*(uint64_t *)(d + 400) == v, "store-release");
-
     /* atomics on code memory (exclusive loads/stores or LSE, as the compiler picks) */
     uint32_t *a = (uint32_t *)(d + 512);
     *a = 5;
