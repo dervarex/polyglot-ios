@@ -96,6 +96,7 @@ for t in jit fault; do
     LXL_FAKE_TXM=1 run $t-txm 60 build/lxl --root $ROOT --timeout 50 -- /root/$t
     grep -q "^$t: .*ok" "$OUT/$t-txm.txt" && ! grep -q FAIL "$OUT/$t-txm.txt" && res "$t-txm output ok" || res "$t-txm output WRONG"
 done
+grep -q "(kept)" "$OUT/jit-txm.txt" && res "jit-txm code cache kept for the next program" || res "jit-txm code cache NOT kept"
 grep -h "JIT memory\|^jit: ok" "$OUT/jit.txt" "$OUT/jit-txm.txt" | sed 's/^/  /' >> "$OUT/results.txt" || true
 # network: TCP/UDP on 127.0.0.1, names through lxl's DNS, a TCP connection to crates.io
 run net 120 build/lxl --root $ROOT --timeout 100 -- /root/net --strict crates.io 443

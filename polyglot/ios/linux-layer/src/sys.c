@@ -658,6 +658,7 @@ long lxl_read_all(int fd, uint8_t *dst, size_t len, off_t off) {
 
 static long sys_munmap(uint64_t a, uint64_t len) {
     size_t l = round_up(len, lxl_page);
+    if (jit_kept_overlaps(a, a + l)) return 0;   /* (another program's code cache, kept for the next JVM) */
     if (jit_overlaps(a, a + l)) {   /* JIT memory: whole regions go (jit.c), the rest as usual */
         uint64_t holes[32][2];
         int n = jit_unmap(a, a + l, holes, 32);
@@ -709,6 +710,20 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int lflags, int fd, 
             lxl_log("mmap over part of a JIT region (%#llx, %#llx bytes): not supported", (unsigned long long)addr, (unsigned long long)len);
             return -LE_NOMEM;
         }
+    }
+    /* a code cache reservation kept from an earlier program (jit.c), with its JIT regions; other programs' mappings
+     * never go over one */
+    int resv = fd < 0 && prot == PROT_NONE && !(flags & MAP_FIXED) && !noreplace && !addr && !elf_pending;
+    if (resv) {
+        uint64_t k = jit_take_reservation(mlen);
+        if (k) {
+            mem_track(k, k + mlen);
+            return (long)k;
+        }
+    }
+    if ((flags & MAP_FIXED) && jit_kept_overlaps(addr, addr + mlen)) {
+        lxl_log("mmap at %#llx (%#llx bytes) over a code cache kept for the next program: refused", (unsigned long long)addr, (unsigned long long)len);
+        return -LE_NOMEM;
     }
     /* a library's span: its first mapping, or the PROT_NONE reservation ld.so makes right after reading an
      * ELF header, for libraries with segments aligned to more than a page; also any other code from a file */
@@ -767,6 +782,7 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int lflags, int fd, 
         int save = (hprot & PROT_WRITE) && !(flags & MAP_SHARED);
         if (!code_in_arena(p, mlen)) mem_track_rw((uint64_t)(uintptr_t)p, (uint64_t)(uintptr_t)p + mlen, save);
         else mem_track_arena((uint64_t)(uintptr_t)p, (uint64_t)(uintptr_t)p + mlen, save);
+        if (resv) jit_note_reservation((uint64_t)(uintptr_t)p, mlen);
     }
     if (noreplace && (uint64_t)p != addr) { munmap(p, mlen); return -LE_EXIST; }
     if (lxl_trace) lxl_log("mmap %#llx len %#llx prot %d -> %p", (unsigned long long)addr, (unsigned long long)len, prot, p);

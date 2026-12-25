@@ -100,6 +100,18 @@ fib(30), 200 000 HashMap merges and a 100 000-character StringBuilder (`/root/jt
 | C1+C2 with `LXL_FAKE_TXM=1` | 36 ms | 310 ms | 9.9 s |
 | C1+C2, `LXL_FAKE_TXM=1`, store places patched | 28 ms | 268 ms | 7.6 s (10.5 s without, same day) |
 
+On a GitHub Mac (M1, real arm64; e2e `--only java`, 2026-12-25), seconds per step:
+
+| Step | Zero | server VM, plain (every store emulated) | server VM, `LXL_FAKE_TXM=1` (store places patched) |
+|---|---|---|---|
+| single file run (hello world) | 1.2 | 8.4 | 0.9 |
+| Maven build | 15 | 18.2 | 6.6 |
+| Maven run (downloads the exec plugin) | 36 | 27.3 | 23.9 |
+| Maven test | 17 | 24.6 | 4.0 |
+
+The iPad always runs in TXM mode, so the last column is the one that applies there (if the debugger's regions
+behave as the imitation does).
+
 One run of that program makes about 900 000 stores into the code cache (HotSpot assembles into buffers that
 live there). Each is a fault: ~3 µs under qemu, **19.5 µs on the Mac** (a Mach exception: `test/jit.c` there).
 That alone would be ~17 s per small program on Apple. So lxl patches the store places (`code_patch_store` in
@@ -119,9 +131,16 @@ finds the branch at its pc, not the store: lxl keeps each place's original instr
 thread in the local e2e; `test/jit.c` has 4 threads storing through one instruction at once for this).
 
 Open on the iPad (not tried yet):
-- The debugger's regions are never given back. Each java run leaves its committed code cache behind (address
-  space and memory: a few MB for a small program). Reusing them needs the next JVM's reservation at the same
-  address.
+- The debugger's regions are never given back. So lxl keeps a JVM's code cache for the next one (`jit.c`,
+  "reservations kept", TXM mode only): HotSpot reserves it with one no-access mmap of a fixed size (`0xf001000`
+  bytes for Debian's 25 with 4 KB pages) and commits its three code heaps at fixed offsets inside. When the
+  program ends, a big reservation (≥ 32 MB) with JIT regions in it stays reserved, its regions are taken out of
+  the table, and the next no-access reservation of exactly that size gets it back with its regions: the same
+  addresses, no debugger call, nothing piles up (checked under qemu: three `java -version` in a row, one
+  reservation, reused twice). A commit there zeroes its part. Other programs' munmap/MAP_FIXED over a kept one
+  are refused. JVMs with other code cache sizes (e.g. `-XX:TieredStopAtLevel=1`) get their own; two JVMs at the
+  same time (Maven's test JVM) need two. `LXL_NO_JIT_KEEP=1` turns it off. Still left behind per run: the
+  one-page PaX-check region (16 KB).
 - Code above 64 GB does not run: lxl refuses JIT regions up there. Where iOS puts the JVM's 240 MB reservation
   is not known.
 - Faults in JIT code go through lxl's per-thread exception ports (`src/mach.c`), never the debugger.

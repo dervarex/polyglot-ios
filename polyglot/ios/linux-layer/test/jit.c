@@ -6,11 +6,15 @@
  * (src/jit.c). Prints "jit: ok". */
 #define _GNU_SOURCE
 #include <pthread.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 
 static int bad;
 #define CHECK(c, what) do { if (!(c)) { printf("FAIL %s\n", what); bad = 1; } } while (0)
@@ -77,7 +81,52 @@ static void *runner(void *a) {
     return (void *)n;
 }
 
-int main(void) {
+/* a JVM's code cache in a child program: a 48 MB no-access reservation, 64 KB committed write+exec at 1 MB into
+ * it, which must be zeros (lxl keeps the reservation with its regions for the next program in TXM mode, and a
+ * commit there zeroes it), then code written there runs. Prints the reservation's address. */
+static int child(void) {
+    uint8_t *rv = mmap(NULL, 48u << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (rv == MAP_FAILED) { printf("child: no reservation\n"); return 1; }
+    uint32_t *c = mmap(rv + (1u << 20), 65536, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if ((uint8_t *)c != rv + (1u << 20)) { printf("child: no commit\n"); return 1; }
+    int zero = 1;
+    for (int i = 0; i < 16384; i++) zero &= c[i] == 0;
+    c[0] = movw0(7);
+    c[1] = RET;
+    flush(c, 8);
+    int r = ((fn)(uintptr_t)c)();
+    printf("child: reservation %p, zeros %d, code %d\n", (void *)rv, zero, r);
+    return zero && r == 7 ? 0 : 1;
+}
+
+/* runs this program as a child (posix_spawn: a program of its own, like each JVM); its reservation address */
+static uintptr_t run_child(const char *self, int *ok) {
+    int pfd[2];
+    if (pipe(pfd) != 0) { *ok = 0; return 0; }
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, pfd[1], 1);
+    posix_spawn_file_actions_addclose(&fa, pfd[0]);
+    char *const av[] = { (char *)self, "child", NULL };
+    extern char **environ;
+    pid_t pid;
+    if (posix_spawn(&pid, self, &fa, NULL, av, environ) != 0) { *ok = 0; return 0; }
+    close(pfd[1]);
+    char buf[256] = "";
+    ssize_t n = read(pfd[0], buf, sizeof buf - 1);
+    close(pfd[0]);
+    int st = 0;
+    waitpid(pid, &st, 0);
+    void *at = NULL;
+    int zero = 0, r = 0;
+    *ok = n > 0 && sscanf(buf, "child: reservation %p, zeros %d, code %d", &at, &zero, &r) == 3 && zero && r == 7 &&
+          WIFEXITED(st) && WEXITSTATUS(st) == 0;
+    if (!*ok) printf("child said: %s\n", buf);
+    return (uintptr_t)at;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "child")) return child();
     size_t sz = 1 << 20;
     uint8_t *res = mmap(NULL, 4 * sz, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     uint8_t *code = mmap(res + sz, sz, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
@@ -184,7 +233,13 @@ int main(void) {
     CHECK(again == code, "plain memory mapped where the code was");
     if (again == code) { again[5] = 3; CHECK(again[5] == 3 && again[4] == 0, "and it is ordinary memory"); }
 
-    if (!bad) printf("jit: ok (%d single stores in %.2f s, %.1f us each; the other thread ran the code %ld times)\n",
-                     n, t1 - t0, (t1 - t0) * 1e6 / n, (long)(intptr_t)runs);
+    /* two programs one after the other, each with a code cache (two JVM runs) */
+    int ok1, ok2;
+    uintptr_t at1 = run_child(argv[0], &ok1), at2 = run_child(argv[0], &ok2);
+    CHECK(ok1 && ok2, "two programs one after the other, each with a code cache: zeros where committed, code runs");
+
+    if (!bad) printf("jit: ok (%d single stores in %.2f s, %.1f us each; the other thread ran the code %ld times; "
+                     "second program's code cache %s)\n", n, t1 - t0, (t1 - t0) * 1e6 / n, (long)(intptr_t)runs,
+                     at1 && at1 == at2 ? "at the same address (kept)" : "elsewhere");
     return bad;
 }

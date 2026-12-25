@@ -432,6 +432,9 @@ int lxl_run(const struct lxl_run_opts *o) {
         if (jr) lxl_log("JIT memory: %ld regions, %llu MB; %ld stores and %ld dc zva done through the alias; %ld commits "
                         "into existing regions; %ld store places patched", jr, (unsigned long long)(jb >> 20), js, jz, jc,
                         code_store_sites());
+        long kept, taken;
+        jit_keep_stats(&kept, &taken);
+        if (kept || taken) lxl_log("JIT reservations kept for the next program: %ld; reused: %ld", kept, taken);
         if (js) jit_top_sites();
         if (code_txm()) {
             struct code_txm_stats t;

@@ -497,6 +497,12 @@ void tests_run(struct tests_env *env) {
     program("forkepoll", 60, OUT_HAS, "forkepoll: ok", 0, fept);
     static const char *const eett[] = { "/root/epollet", NULL };
     program("epollet", 60, OUT_HAS, "epollet: ok", 0, eett);
+    /* JIT memory (what Java's server VM needs): write+exec memory becomes debugger-prepared code memory written
+       through an alias, store places get stubs, faults reach the program's handler with every register */
+    static const char *const jitt[] = { "/root/jit", NULL };
+    program("jit", 120, OUT_HAS, "jit: ok", 0, jitt);
+    static const char *const faultt[] = { "/root/fault", NULL };
+    program("fault", 60, OUT_HAS, "fault: ok", 0, faultt);
     /* linking: rustc runs cc (lxl's tools/cc.c), which runs ld; then the program it made */
     program("rustc-link", 900, FILE_EXISTS, "/tmp/hello-rs", 0, rl);
     program("hello-rs", 60, OUT_HAS, "sum = 55", 0, hr);

@@ -53,6 +53,26 @@ static void publish(void) {   /* (under the lock) */
  * of at least this much (as far as the reservation goes); later commits inside it only zero their part. */
 #define GROW (2u << 20)
 
+/* ---- code cache reservations kept for the next program (TXM: the iPad, LXL_FAKE_TXM) ----
+ * The debugger's regions are never given back, so every JVM run would leave its code cache behind (its regions
+ * and their aliases: memory, and a debugger call each). The JVM reserves its code cache with one no-access mmap
+ * of a fixed size (0xf001000 bytes for Debian's 25) and commits its code heaps at fixed offsets inside. So when a
+ * program ends, a big reservation with JIT regions in it is kept whole (the rest of it no-access again, lxl's
+ * memory tracking forgets it), its regions taken out of the table. The next no-access reservation of exactly
+ * that size gets it back with its regions: the same addresses, no new region, nothing piles up. Other programs'
+ * munmap or MAP_FIXED over a kept one are refused (sys.c), as for library spans. */
+#define RESV_MIN (32ull << 20)
+#define RESV_REGS 16
+struct resv {
+    uint64_t lo, hi;   /* hi = 0: free entry */
+    int owner, kept;
+    int nreg;          /* kept: its regions */
+    struct { uint64_t lo, hi; uint8_t *rw; } reg[RESV_REGS];
+};
+#define NRESV 32
+static struct resv resvs[NRESV];
+static long n_kept, n_taken;
+
 static struct jit *jit_of(uint64_t a, uint64_t n) {
     int k = __atomic_load_n(&njit, __ATOMIC_ACQUIRE);
     for (int i = 0; i < k; i++)
@@ -180,6 +200,102 @@ static void forget(struct jit *j) {
     j->lo = 0;
 }
 
+/* sys.c: a no-access anonymous reservation at a place the system picked */
+void jit_note_reservation(uint64_t lo, uint64_t len) {
+    if (!code_txm() || len < RESV_MIN) return;
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < NRESV; i++)
+        if (!resvs[i].hi) {
+            resvs[i] = (struct resv){ .lo = lo, .hi = lo + len, .owner = sys_mm_id() };
+            break;
+        }
+    pthread_mutex_unlock(&lock);
+}
+
+/* sys.c, before a no-access anonymous reservation of len bytes anywhere: a kept one of that size (its regions
+ * back in the table, for this program), or 0 */
+uint64_t jit_take_reservation(uint64_t len) {
+    if (!code_txm() || len < RESV_MIN) return 0;
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < NRESV; i++) {
+        struct resv *r = &resvs[i];
+        if (!r->hi || !r->kept || r->hi - r->lo != len) continue;
+        int k;
+        for (k = 0; k < r->nreg; k++) {
+            struct jit *j = add((uint8_t *)(uintptr_t)r->reg[k].lo, r->reg[k].rw, r->reg[k].hi - r->reg[k].lo);
+            if (!j) break;
+            n_regions--;   /* (not a new one) */
+        }
+        if (k < r->nreg) {   /* (table full: give up on this one) */
+            pthread_mutex_unlock(&lock);
+            return 0;
+        }
+        r->kept = 0;
+        r->nreg = 0;
+        r->owner = sys_mm_id();
+        n_taken++;
+        publish();
+        pthread_mutex_unlock(&lock);
+        if (lxl_trace) lxl_log("JIT reservation %#llx (+%llu MB) reused", (unsigned long long)r->lo, (unsigned long long)(len >> 20));
+        return r->lo;
+    }
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
+
+/* does [lo, hi) touch a kept reservation (sys.c refuses to unmap or map over one) */
+int jit_kept_overlaps(uint64_t lo, uint64_t hi) {
+    int hit = 0;
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < NRESV && !hit; i++) hit = resvs[i].hi && resvs[i].kept && lo < resvs[i].hi && hi > resvs[i].lo;
+    pthread_mutex_unlock(&lock);
+    return hit;
+}
+
+/* (under the lock) owner's reservations that hold JIT regions are kept for the next program; the others are
+ * forgotten */
+static void keep_reservations(int owner) {
+    for (int i = 0; i < NRESV; i++) {
+        struct resv *r = &resvs[i];
+        if (!r->hi || r->kept || (owner >= 0 && r->owner != owner)) continue;
+        int in[RESV_REGS], n = 0, other = 0;
+        for (int k = 0; k < njit; k++) {
+            struct jit *j = &jits[k];
+            if (!j->hi || j->hi <= r->lo || j->lo >= r->hi) continue;
+            if (j->lo < r->lo || j->hi > r->hi || j->owner != r->owner || n == RESV_REGS) other = 1;
+            else in[n++] = k;
+        }
+        if (!n || other) { r->hi = 0; continue; }
+        /* the rest becomes no-access again (fresh), between the regions */
+        uint64_t a = r->lo;
+        while (a < r->hi) {
+            uint64_t b = next_region(a - 1, r->hi);
+            struct jit *at = jit_of(a, 1);
+            if (at) { a = at->hi; continue; }
+            if (b > a && mmap((void *)(uintptr_t)a, b - a, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED | MAP_NORESERVE, -1, 0) == MAP_FAILED) {
+                lxl_log("cannot keep the JIT reservation %#llx for the next program: %s", (unsigned long long)r->lo, strerror(errno));
+                r->hi = 0;
+                break;
+            }
+            a = b;
+        }
+        if (!r->hi) continue;
+        mem_untrack(r->lo, r->hi);
+        for (int k = 0; k < n; k++) {
+            struct jit *j = &jits[in[k]];
+            r->reg[k].lo = j->lo;
+            r->reg[k].hi = j->hi;
+            r->reg[k].rw = j->rw;
+            __atomic_store_n(&j->hi, 0, __ATOMIC_RELEASE);   /* out of the table, not unmapped */
+            j->lo = 0;
+        }
+        r->nreg = n;
+        r->kept = 1;
+        r->owner = -1;
+        n_kept++;
+    }
+}
+
 /* [lo, hi) taken out of region j: both views unmapped there, the entry shrunk or split in two. Not with the
  * debugger's regions (never given back, nothing can be mapped over them): they stay as they are. */
 static void cut(struct jit *j, uint64_t lo, uint64_t hi) {
@@ -229,6 +345,8 @@ int jit_unmap(uint64_t lo, uint64_t hi, uint64_t (*holes)[2], int max) {
     int k = njit;   /* (cut may add an entry at the end: it lies above hi) */
     for (int i = 0; i < k; i++)
         if (jits[i].hi && jits[i].lo < hi && jits[i].hi > lo) cut(&jits[i], lo, hi);
+    for (int i = 0; i < NRESV; i++)
+        if (resvs[i].hi && !resvs[i].kept && lo < resvs[i].hi && hi > resvs[i].lo) resvs[i].hi = 0;
     publish();
     int n = holes_of(lo, hi, holes, max);
     pthread_mutex_unlock(&lock);
@@ -259,6 +377,7 @@ int jit_covers(uint64_t lo, uint64_t hi) {
 
 void jit_release_mm(int owner) {
     pthread_mutex_lock(&lock);
+    if (code_txm() && !getenv("LXL_NO_JIT_KEEP")) keep_reservations(owner);
     for (int i = 0; i < njit; i++)
         if (jits[i].hi && (owner < 0 || jits[i].owner == owner)) {
             if (getenv("LXL_JIT_X18") && mem_host_mapped(jits[i].lo, jits[i].hi))
@@ -273,6 +392,7 @@ void jit_release_mm(int owner) {
 void jit_stats(long *stores, long *zva, long *regions, long *recommits, uint64_t *bytes) {
     *stores = n_stores; *zva = n_zva; *regions = n_regions; *recommits = n_recommits; *bytes = region_bytes;
 }
+void jit_keep_stats(long *kept, long *taken) { *kept = n_kept; *taken = n_taken; }
 
 /* ---- emulating one store into a JIT region ---- */
 static uint64_t sext(uint64_t v, int bits) { return (uint64_t)((int64_t)(v << (64 - bits)) >> (64 - bits)); }
