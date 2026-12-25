@@ -518,6 +518,13 @@ static int layout_of(int fd, struct layout *L) {   /* 0, or -1: not an ELF file 
     return L->n ? 0 : -1;
 }
 
+/* how much ld.so maps of fd at once: its image, page-rounded (0: not an ELF file lxl loads). A mapping of another
+ * length is not a library load (rustc maps a dylib whole to read its metadata). */
+size_t code_image_len(int fd) {
+    struct layout L;
+    return layout_of(fd, &L) == 0 ? (size_t)L.extent : 0;
+}
+
 /* can the image of L start at p in span s (the loader reserving len bytes there): its code segments on code memory
  * (not the stub pools), everything else off it */
 static int fits_at(const struct span *s, const struct layout *L, uint8_t *p, size_t len) {
@@ -674,14 +681,19 @@ static int free_span_of(const char *gpath) {   /* a free span keyed to gpath's f
     for (int i = 0; i < nspans; i++) if (!spans[i].in_use && !memcmp(spans[i].key, k, sizeof k)) return 1;
     return 0;
 }
+static uint64_t (*wanted_key)[3];   /* (the same file under two names is wanted once) */
 static int is_wanted(const char *g) {
-    for (int i = 0; i < nwanted; i++) if (!strcmp(wanted[i], g)) return 1;
+    uint64_t k[3];
+    int have = wanted_key && path_key(g, k);
+    for (int i = 0; i < nwanted; i++)
+        if (!strcmp(wanted[i], g) || (have && !memcmp(wanted_key[i], k, sizeof k))) return 1;
     return 0;
 }
 /* gpath (one more span: a file can run several times at once) and what it needs that has no free span now (the
  * other running copies have theirs), for the next launch */
 static void want(const char *gpath, int self) {   /* self = 0: only what gpath needs */
     if (!wanted && !(wanted = calloc(256, sizeof *wanted))) return;
+    if (!wanted_key && !(wanted_key = calloc(256, sizeof *wanted_key))) return;
     char (*q)[256] = calloc(64, sizeof *q);
     if (!q) return;
     int nq = 0, head = 0;
@@ -690,7 +702,11 @@ static void want(const char *gpath, int self) {   /* self = 0: only what gpath n
         char g[256];
         snprintf(g, sizeof g, "%s", q[head++]);
         if (head > 1 && (is_wanted(g) || free_span_of(g))) continue;
-        if (head > 1 || self) snprintf(wanted[nwanted++], 256, "%s", g);
+        if (head == 1 && self && is_wanted(g)) continue;   /* (once per launch: several copies fail the same way) */
+        if (head > 1 || self) {
+            if (!path_key(g, wanted_key[nwanted])) memset(wanted_key[nwanted], 0xff, sizeof wanted_key[0]);
+            snprintf(wanted[nwanted++], 256, "%s", g);
+        }
         char need[32][256];
         int k = needs_of(g, need, 32);
         for (int i = 0; i < k && nq < 64; i++) memcpy(q[nq++], need[i], 256);
@@ -1680,6 +1696,20 @@ int code_protect(void *addr, size_t len, int prot) {
 static int protect(void *addr, size_t len, int prot) {
     uint64_t lo = (uint64_t)(uintptr_t)addr, hi = lo + len;
     if (txm) {
+        if (!(prot & (PROT_EXEC | PROT_WRITE)) && code_overlaps_arena(addr, len)) {
+            /* code memory stays read+exec: ld.so makes the holes of a library no-access, over code memory that a
+             * span prepared at launch already has (lxl reads and patches the code there next) */
+            for (uint64_t a = lo; a < hi; ) {
+                struct arena *in = arena_of((uint8_t *)(uintptr_t)a, 1);
+                if (in) { a = (uint64_t)(uintptr_t)in->rx + in->size; continue; }
+                uint64_t b = a;
+                while (b < hi && !arena_of((uint8_t *)(uintptr_t)b, 1)) b += lxl_page;
+                if (b > hi) b = hi;
+                if (mprotect((void *)(uintptr_t)a, b - a, prot) != 0) return -1;
+                a = b;
+            }
+            return 0;
+        }
         if (!(prot & PROT_EXEC)) return mprotect(addr, len, prot);
         if (!code_in_arena(addr, len)) { errno = EACCES; return -1; }   /* no new code memory but whole libraries */
         mprotect(addr, len, PROT_READ | PROT_EXEC);   /* (back to how the debugger left it; may be refused) */
@@ -1897,11 +1927,12 @@ static int pent_predict(const char *gpath, struct pent *e) {
     int ok = layout_of(fd, &L) == 0 && file_key(fd, e->key);
     close(fd);
     if (!ok) return -1;
-    e->len = round_up(L.extent + L.align, 16384);   /* (ld.so reserves up to one alignment more than the image) */
+    /* (what glibc's ld.so reserves: the image and one alignment more, or two alignments for a small one) */
+    e->len = L.align > lxl_page ? (L.extent >= L.align ? L.extent + L.align : 2 * L.align) : L.extent;
     e->area = round_up(e->len, SPAN_ALIGN);
     e->img = 0;
     e->align = L.align;
-    e->pool_lo = e->pool_hi = seed_pool(L.code);
+    e->pool_lo = e->pool_hi = pool_for(e->len);   /* (as a load with the debugger there: never seen, its need is not known) */
     e->n = 0;
     for (int i = 0; i < L.n && e->n < 40; i++)
         if (L.seg[i].x) { e->r[e->n][0] = L.seg[i].lo; e->r[e->n][1] = L.seg[i].hi - L.seg[i].lo; e->n++; }

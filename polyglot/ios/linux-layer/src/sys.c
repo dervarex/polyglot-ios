@@ -727,8 +727,11 @@ static long sys_mmap(uint64_t addr, uint64_t len, int prot, int lflags, int fd, 
     }
     /* a library's span: its first mapping, or the PROT_NONE reservation ld.so makes right after reading an
      * ELF header, for libraries with segments aligned to more than a page; also any other code from a file */
+    /* (an ELF file mapped at offset 0 with another length than its image is read as a file: rustc maps a dylib
+     * whole for its metadata; as a span it would take code memory, which after the detach is not there) */
     int elf0 = !(flags & MAP_FIXED) && !noreplace &&
-               ((fd >= 0 && ((off == 0 && is_elf(fd)) || (prot & PROT_EXEC))) || (fd < 0 && prot == 0 && elf_pending));
+               ((fd >= 0 && ((off == 0 && is_elf(fd) && (mlen <= code_image_len(fd) || (prot & PROT_EXEC))) || (prot & PROT_EXEC))) ||
+                (fd < 0 && prot == 0 && elf_pending));
     if (elf0 || fd >= 0) elf_pending = 0;   /* (ld.so may allocate something in between) */
     uint8_t *p;
 

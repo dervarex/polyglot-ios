@@ -97,27 +97,6 @@ for t in jit fault; do
     grep -q "^$t: .*ok" "$OUT/$t-txm.txt" && ! grep -q FAIL "$OUT/$t-txm.txt" && res "$t-txm output ok" || res "$t-txm output WRONG"
 done
 grep -q "(kept)" "$OUT/jit-txm.txt" && res "jit-txm code cache kept for the next program" || res "jit-txm code cache NOT kept"
-# the code plan as the app uses it since 2026-12-25 (docs/code-plan.md): each run a launch that prepares the plan
-# and lets the (fake) debugger go at once, starting from no plan. A run that found code memory missing runs once
-# more (the relaunch); the second must pass.
-PLAN=$OUT/lxl-plan.txt
-rm -f "$PLAN"
-plan_run() {   # NAME SECONDS CMD...
-    local name=$1 secs=$2; shift 2
-    LXL_FAKE_TXM=1 LXL_PLAN=$PLAN LXL_DETACH=1 LXL_STATS=1 run "$name-plan" "$secs" "$@"
-    if grep -q "not prepared at launch" "$OUT/$name-plan.txt"; then
-        res "$name-plan: code memory missing, relaunch"
-        LXL_FAKE_TXM=1 LXL_PLAN=$PLAN LXL_DETACH=1 LXL_STATS=1 run "$name-plan-2" "$secs" "$@"
-        grep -q "not prepared at launch" "$OUT/$name-plan-2.txt" && res "$name-plan-2 STILL missing code memory"
-    fi
-}
-plan_run hello 60 build/lxl --root $ROOT --timeout 50 -- /root/hello a b
-plan_run spawn 120 build/lxl --root $ROOT --timeout 100 -- /root/spawn
-plan_run rustc 600 $L /opt/rust/bin/rustc --emit=obj -o /tmp/main.o /root/hello-rs/main.rs
-rm -rf "$ROOT/root/cargo-test/target"
-plan_run cargo 300 $LC cargo build --offline
-for t in jit fault; do plan_run $t 60 build/lxl --root $ROOT --timeout 50 -- /root/$t; done
-grep -h "prepared .* MB\|loads into" "$OUT"/*-plan*.txt | sort | uniq -c | sed 's/^/  /' >> "$OUT/results.txt" || true
 grep -h "JIT memory\|^jit: ok" "$OUT/jit.txt" "$OUT/jit-txm.txt" | sed 's/^/  /' >> "$OUT/results.txt" || true
 # network: TCP/UDP on 127.0.0.1, names through lxl's DNS, a TCP connection to crates.io
 run net 120 build/lxl --root $ROOT --timeout 100 -- /root/net --strict crates.io 443
@@ -145,6 +124,27 @@ if ! grep -q "RESULT cargo-build exit=0 " "$OUT/results.txt"; then   # the same 
     LXL_NO_HOLD=1 run cargo-build-nohold 180 $LC cargo build --offline
 fi
 
+# the code plan as the app uses it since 2026-12-25 (docs/code-plan.md): each run a launch that prepares the plan
+# and lets the (fake) debugger go at once, starting from no plan. A run that found code memory missing runs once
+# more (the relaunch); the second must pass.
+PLAN=$OUT/lxl-plan.txt
+rm -f "$PLAN"
+plan_run() {   # NAME SECONDS CMD...
+    local name=$1 secs=$2; shift 2
+    LXL_FAKE_TXM=1 LXL_PLAN=$PLAN LXL_DETACH=1 LXL_STATS=1 run "$name-plan" "$secs" "$@"
+    if grep -q "not prepared at launch" "$OUT/$name-plan.txt"; then
+        res "$name-plan: code memory missing, relaunch"
+        LXL_FAKE_TXM=1 LXL_PLAN=$PLAN LXL_DETACH=1 LXL_STATS=1 run "$name-plan-2" "$secs" "$@"
+        grep -q "not prepared at launch" "$OUT/$name-plan-2.txt" && res "$name-plan-2 STILL missing code memory"
+    fi
+}
+plan_run hello 60 build/lxl --root $ROOT --timeout 50 -- /root/hello a b
+plan_run spawn 120 build/lxl --root $ROOT --timeout 100 -- /root/spawn
+plan_run rustc 600 $L /opt/rust/bin/rustc --emit=obj -o /tmp/main.o /root/hello-rs/main.rs
+rm -rf "$ROOT/root/cargo-test/target"
+plan_run cargo 300 $LC cargo build --offline
+for t in jit fault; do plan_run $t 60 build/lxl --root $ROOT --timeout 50 -- /root/$t; done
+grep -h "prepared .* MB\|loads into" "$OUT"/*-plan*.txt | sort | uniq -c | sed 's/^/  /' >> "$OUT/results.txt" || true
 # failures: the same again with a system call trace (last lines)
 for n in hello threads rustc-version rustc-obj spawn rustc-link cargo-build; do
     if ! grep -q "RESULT $n exit=0 \|RESULT $n exit=3 " "$OUT/results.txt"; then

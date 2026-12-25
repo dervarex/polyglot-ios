@@ -85,6 +85,23 @@ Measured under qemu (2026-12-25):
 - `javac` and `java` with the JIT ran after the record run.
 - From a fresh plan, Java's first run learned the JVM's three code heap commits at once.
 - lxl's tests (`threads`, `spawn`, `fork*`, `fault`, `alarm`, `execsig`, `crash`) passed prepared and detached.
+- rustup's Rust 1.101 from an empty plan: launch 1 notes rustc and its libraries, launch 2 compiles but the linker
+  (clang, a new program) is missing, launch 3 compiles, links and runs. 478 MB prepared then (rustc, LLVM,
+  clang), 0.07 s under qemu.
+
+Bugs the Mac run found that qemu had hidden (fixed 2026-12-25):
+- An ELF file mapped whole at offset 0 counted as a library load. rustc maps dylibs like that to read their
+  metadata. With the debugger that only wasted a span; after the detach the mapping failed. Now only a mapping
+  as long as the image (what ld.so maps) is a load (`code_image_len`).
+- Files linked by lld (rustup's binaries, zig) start with a read-only segment. ld.so maps the whole file
+  read-only, then makes the gap no-access, which made the code memory of a span prepared in advance no-access too.
+  lxl then faulted reading the code there, under its loader lock: a hang. `mprotect` to read-only or no-access
+  now leaves code memory alone.
+- A predicted span (a file never loaded) got stub pools sized like a seed, too small for librustc_driver's
+  68,573 patched instructions. It now gets what a load with the debugger gets (`pool_for`). Its length is
+  worked out as glibc does (image plus one alignment).
+- lld-linked files do not fit spare spans (read-only data before the code): each one needs its relaunch the
+  first time.
 
 Under qemu a program that runs code in plain memory (the learning JVM) crashes qemu itself, not only the
 program. The plan is already written by then (it is saved at the miss).
