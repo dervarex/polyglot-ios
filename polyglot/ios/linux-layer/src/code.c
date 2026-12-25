@@ -676,11 +676,16 @@ out:
     return n;
 }
 
-static int free_span_of(const char *gpath) {   /* a free span keyed to gpath's file as it is now */
-    uint64_t k[3];
-    if (!path_key(gpath, k)) return 0;
-    for (int i = 0; i < nspans; i++) if (!spans[i].in_use && !memcmp(spans[i].key, k, sizeof k)) return 1;
-    return 0;
+static int any_span_of(const char *gpath);
+static uint64_t code_of(const char *gpath) {   /* bytes of code in a file (0: unknown) */
+    char host[4096];
+    struct layout L;
+    if (path_host(L_AT_FDCWD, gpath, host, sizeof host, 1) != 0) return 0;
+    int fd = open(host, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    uint64_t c = layout_of(fd, &L) == 0 ? L.code : 0;
+    close(fd);
+    return c;
 }
 static uint64_t (*wanted_key)[3];   /* (the same file under two names is wanted once) */
 static int times_wanted(const char *g) {
@@ -709,8 +714,10 @@ static void want(const char *gpath, int self) {   /* self = 0: only what gpath n
     while (head < nq && nwanted < 256) {
         char g[256];
         snprintf(g, sizeof g, "%s", q[head++]);
-        if (head > 1 && (is_wanted(g) || free_span_of(g))) continue;
-        if (head == 1 && self && times_wanted(g) >= 8) continue;   /* (each miss is a copy running at once, up to 8) */
+        if (head > 1 && (is_wanted(g) || any_span_of(g))) continue;   /* (a library this program has loaded already: not again) */
+        /* (each miss is a copy running at once, up to 8; of a big file such as LLVM one more a launch: a script
+         * that runs the compiler again and again would otherwise ask for a copy each time) */
+        if (head == 1 && self && times_wanted(g) >= (code_of(g) >= (16u << 20) ? 1 : 8)) continue;
         if (head > 1 || self) {
             if (!path_key(g, wanted_key[nwanted])) memset(wanted_key[nwanted], 0xff, sizeof wanted_key[0]);
             snprintf(wanted[nwanted++], 256, "%s", g);
@@ -895,13 +902,23 @@ static uint8_t *stub_space(uint8_t *site, size_t bytes) { return stub_space_for(
 /* owner: the memory space whose pools may be used (the patching thread may be another one: a Mach exception
  * handler patching a store site) */
 static uint8_t *stub_space_for(uint8_t *site, size_t bytes, int owner) {
-    for (int i = 0; i < npools; i++) {
-        struct pool *p = &pools[i];
-        if (p->owner != owner || p->state == 2 || p->size - p->used < bytes) continue;
-        uint8_t *s = p->down ? p->lo + p->size - p->used - bytes : p->lo + p->used;
-        if (!reach(s, site) || !reach(s + bytes, site)) continue;
-        if (pool_open(p) != 0) continue;
-        p->used += bytes;
+    /* the closest pool with room: the file's own (its span's), so what a span's pools hold is what its file needs,
+     * whatever was loaded next to it (the code plan sizes pools by that) */
+    for (;;) {
+        struct pool *best = NULL;
+        uint64_t bd = ~0ull;
+        for (int i = 0; i < npools; i++) {
+            struct pool *p = &pools[i];
+            if (p->owner != owner || p->state == 2 || p->size - p->used < bytes) continue;
+            uint8_t *s = p->down ? p->lo + p->size - p->used - bytes : p->lo + p->used;
+            if (!reach(s, site) || !reach(s + bytes, site)) continue;
+            uint64_t d = s > site ? (uint64_t)(s - site) : (uint64_t)(site - s);
+            if (d < bd) { bd = d; best = p; }
+        }
+        if (!best) break;
+        if (pool_open(best) != 0) { best->state = 2; continue; }
+        uint8_t *s = best->down ? best->lo + best->size - best->used - bytes : best->lo + best->used;
+        best->used += bytes;
         return s;
     }
     if (npools == 1024 || txm) return NULL;   /* (with TXM only the pools around each image) */
@@ -1799,6 +1816,12 @@ static int map_file(uint8_t *addr, size_t mlen, int fd, uint64_t off, size_t fil
 int code_map_file(uint8_t *addr, size_t mlen, int fd, uint64_t off, size_t filelen, const char *name, int prot) {
     lk();
     int r = map_file(addr, mlen, fd, off, filelen, name, prot);
+    if (r != 0 && errno == ENOMEM && detached) {   /* (its stub pools were too small: they grow next launch) */
+        n_missing++;
+        plan_dirty = save_soon = 1;
+        lxl_log("%s needs more stub memory than was prepared at launch (relaunch through StikDebug: then it is)", name);
+        errno = ENOMEM;
+    }
     ul();
     return r;
 }
@@ -2011,7 +2034,7 @@ static int pent_predict(const char *gpath, struct pent *e) {
     close(fd);
     if (!ok) return -1;
     /* (what glibc's ld.so reserves: the image and one alignment more, or two alignments for a small one) */
-    e->len = L.align > lxl_page ? (L.extent >= L.align ? L.extent + L.align : 2 * L.align) : L.extent;
+    e->len = round_up(L.align > lxl_page ? (L.extent >= L.align ? L.extent + L.align : 2 * L.align) : L.extent, 16384);   /* (as reserve() rounds it) */
     e->area = round_up(e->len, SPAN_ALIGN);
     e->img = 0;
     e->align = L.align;
@@ -2133,8 +2156,12 @@ int code_plan_prepare(const char *path, char *msg, size_t msgsz) {
         if (p->keyed && (p->used_lo || p->used_hi)) {   /* pools as big as twice what loads used, at least 64 KB */
             size_t a = round_up(p->used_lo * 2 < SPAN_ALIGN ? SPAN_ALIGN : p->used_lo * 2, SPAN_ALIGN);
             size_t b = round_up(p->used_hi * 2 < SPAN_ALIGN ? SPAN_ALIGN : p->used_hi * 2, SPAN_ALIGN);
-            if (a < p->pool_lo) p->pool_lo = a;
-            if (b < p->pool_hi) p->pool_hi = b;
+            /* a pool used up: that load failed or needed more (with the debugger: extra pools) */
+            size_t g = pool_for(p->len), glo = p->pool_lo * 2 > g ? p->pool_lo * 2 : g, ghi = p->pool_hi * 2 > g ? p->pool_hi * 2 : g;
+            if (p->used_lo + 8192 > p->pool_lo) p->pool_lo = glo > (16u << 20) ? (16u << 20) : glo;
+            else if (a < p->pool_lo) p->pool_lo = a;
+            if (p->used_hi + 8192 > p->pool_hi) p->pool_hi = ghi > (16u << 20) ? (16u << 20) : ghi;
+            else if (b < p->pool_hi) p->pool_hi = b;
         }
         p->total = p->pool_lo + p->area + p->pool_hi;
         uint64_t code = p->pool_lo + p->pool_hi;

@@ -44,7 +44,17 @@ cannot be prepared by a script that has already detached."
    written to the plan as wanted (`w` lines), and `lxl_missing()` counts it.
    - Every miss of a file wants one more span of it (up to 8 per launch): each live process needs its own copy
      of a library's code (its data sits at a fixed distance from it), and `make -j` or a cmake build runs many
-     processes with libc and the compiler's libraries at once.
+     processes with libc and the compiler's libraries at once. A file with 16 MB of code or more (LLVM, clang,
+     rustc) gets one more per launch only: a script that runs the compiler again and again would otherwise ask
+     for a 100 MB copy each time (a local run reached 1.1 GB that way).
+   - What the loading program needs next (the closure) leaves out libraries that have a span already: a
+     program that loaded LLVM and then missed a small library would otherwise ask for a second LLVM.
+   - A stub shortage after the detach ("needs more stub memory than was prepared at launch") counts as a miss:
+     the relaunch banner comes up and the pools grow.
+   - Stub pools are sized by what loads used (twice that). A pool that was used up (the load failed, or with
+     the debugger needed extra pools) grows instead: twice its size, at least what a load with the debugger
+     starts with. Until 2026-12-25 it shrank to twice the "used" amount, which made libLLVM fail again and
+     again with "no stub memory within 128 MB".
    - A span that another file was fitted into keeps its plan entry too: its own file gets it back next launch
      (until 2026-12-25 the entry was replaced by the smaller file's, and big spans such as clang's got lost).
    - ELF files written or renamed into place in this launch (`dpkg` renames each file of a package into place)
@@ -101,8 +111,15 @@ Measured under qemu (2026-12-25):
 
 Bugs the Mac run found that qemu had hidden (fixed 2026-12-25):
 - An ELF file mapped whole at offset 0 counted as a library load. rustc maps dylibs like that to read their
-  metadata. With the debugger that only wasted a span; after the detach the mapping failed. Now only a mapping
-  as long as the image (what ld.so maps) is a load (`code_image_len`).
+  metadata, and ldconfig every library for its soname. With the debugger that only wasted a span; after the
+  detach the mapping failed (ldconfig then skipped libnettle, and apt's sqv failed with "version `NETTLE_8' not
+  found"). Now only a private mapping exactly as long as the image (what ld.so maps) is a load
+  (`code_image_len`; rustc's memmap2 and ldconfig map shared).
+- Stubs went into the first pool in reach, often a neighbouring span's, so what a span's pools "used" depended
+  on what was loaded next to it, and the plan's pool sizes did not fit the next launch. Now the closest pool
+  with room is taken (the file's own).
+- A predicted span's length was rounded to 4 KB, lxl rounds ld.so's reservation to 16 KB: the file never got
+  its predicted span back exactly.
 - Files linked by lld (rustup's binaries, zig) start with a read-only segment. ld.so maps the whole file
   read-only, then makes the gap no-access, which made the code memory of a span prepared in advance no-access too.
   lxl then faulted reading the code there, under its loader lock: a hang. `mprotect` to read-only or no-access
