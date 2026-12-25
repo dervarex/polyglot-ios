@@ -98,7 +98,10 @@ final class Workspace {
         startLsp()
     }
 
+    @ObservationIgnored private var closed = false
+
     func close() {
+        closed = true
         saveAll()
         for t in terminals { t.process?.kill() }
         stopLsp()
@@ -330,7 +333,17 @@ final class Workspace {
     private func start(_ s: TerminalSession, argv: [String]?, env: [String: String]) {
         if let demo = runner as? DemoRunner { demo.terminal(s, workspace: self); return }
         guard let linux = runner as? LinuxSystem else { return }
-        let proc = argv.map { linux.terminal($0, cwd: guestDir, env: env, rows: 24, cols: 100) } ?? linux.terminal(cwd: guestDir, env: env, rows: 24, cols: 100)
+        // Starting a program can wait for the debugger to prepare code memory (the whole app stops while it does):
+        // never on the main thread.
+        let dir = guestDir
+        DispatchQueue.global(qos: .userInitiated).async {
+            let proc = argv.map { linux.terminal($0, cwd: dir, env: env, rows: 24, cols: 100) } ?? linux.terminal(cwd: dir, env: env, rows: 24, cols: 100)
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.started(s, proc) } }
+        }
+    }
+
+    private func started(_ s: TerminalSession, _ proc: TerminalProcess?) {
+        if closed || !terminals.contains(where: { $0.id == s.id }) { proc?.kill(); return }
         guard let proc else {
             s.running = false
             s.feed(Array("The terminal did not start (see Settings → lxl log).\r\n".utf8))
@@ -365,14 +378,26 @@ final class Workspace {
     // ---- language server
 
     func startLsp() {
-        guard lsp == nil, let l = language, let spec = l.spec.lsp, l.spec.isSupported else { return }
+        guard lsp == nil, !lspStarting, let l = language, let spec = l.spec.lsp, l.spec.isSupported else { return }
         guard app.lspInstalled[l.id] == true else { lspState = ""; return }
         guard let linux = runner as? LinuxSystem else { return }
         lspState = "starting"
-        let env = ["PROJECT": guestDir, "NAME": project.name]
-        guard let proc = linux.process(spec.command, cwd: guestDir, env: env, onError: { line in
-            Task { @MainActor in AppModel.current?.appendLog("lsp: " + line) }
-        }) else { lspState = "did not start"; return }
+        let env = ["PROJECT": guestDir, "NAME": project.name], dir = guestDir, command = spec.command
+        lspStarting = true
+        DispatchQueue.global(qos: .utility).async {   // (not on the main thread: see start)
+            let proc = linux.process(command, cwd: dir, env: env, onError: { line in
+                Task { @MainActor in AppModel.current?.appendLog("lsp: " + line) }
+            })
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.lspStarted(proc, spec: spec) } }
+        }
+    }
+
+    @ObservationIgnored private var lspStarting = false
+
+    private func lspStarted(_ proc: LinuxProcess?, spec: LspSpec) {
+        lspStarting = false
+        if closed || lsp != nil { proc?.stop(); return }
+        guard let proc else { lspState = "did not start"; return }
         lspProcess = proc
         let client = LspClient(input: proc.stdout, output: proc.stdin, settings: spec.settings) { line in
             Task { @MainActor in AppModel.current?.appendLog("lsp: " + line) }

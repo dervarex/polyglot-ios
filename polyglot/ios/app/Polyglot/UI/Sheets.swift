@@ -109,7 +109,7 @@ struct LanguageDetail: View {
                     if let log = app.installLog[language.id], !log.isEmpty {
                         Section("Install log") {
                             ScrollView(.horizontal) {
-                                Text(Problems.stripAnsi(String(log.suffix(60_000)))).font(.caption.monospaced()).textSelection(.enabled)
+                                Text(Problems.stripAnsi(String(log.suffix(20_000)))).font(.caption.monospaced()).textSelection(.enabled)
                             }
                             ShareLink(item: log) { Label("Share log", systemImage: "square.and.arrow.up") }
                         }

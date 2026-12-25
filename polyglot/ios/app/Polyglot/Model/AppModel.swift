@@ -153,14 +153,15 @@ final class AppModel {
         guard !installing.contains(id) else { return }
         installing.insert(id)
         installLog[id] = ""
+        // apt prints a lot: the page showing the log is updated a few times a second, not for every piece
+        let batch = OutputBatch { text in
+            var log = (self.installLog[id] ?? "") + text
+            if log.count > 400_000 { log = String(log.suffix(300_000)) }
+            self.installLog[id] = log
+        }
         Task {
-            let ok = await toolchains.install(id) { text in
-                Task { @MainActor in
-                    var log = (self.installLog[id] ?? "") + text
-                    if log.count > 400_000 { log = String(log.suffix(300_000)) }
-                    self.installLog[id] = log
-                }
-            }
+            let ok = await toolchains.install(id) { text in batch.add(text) }
+            batch.flushNow()
             installing.remove(id)
             versions[id] = nil
             await refreshStatus()
@@ -171,10 +172,10 @@ final class AppModel {
 
     func uninstall(_ id: String) {
         installing.insert(id)
+        let batch = OutputBatch { text in self.installLog[id, default: ""] += text }
         Task {
-            _ = await toolchains.uninstall(id) { text in
-                Task { @MainActor in self.installLog[id, default: ""] += text }
-            }
+            _ = await toolchains.uninstall(id) { text in batch.add(text) }
+            batch.flushNow()
             installing.remove(id)
             versions[id] = nil
             await refreshStatus()
@@ -249,4 +250,32 @@ struct EditorSettings: Codable, Equatable {
         return s
     }
     func save() { UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: "editorSettings") }
+}
+
+/// Output from a background thread, handed to the main thread in pieces at most ~3 times a second.
+final class OutputBatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending = ""
+    private var scheduled = false
+    private let deliver: @MainActor (String) -> Void
+
+    init(_ deliver: @escaping @MainActor (String) -> Void) { self.deliver = deliver }
+
+    func add(_ text: String) {
+        lock.lock()
+        pending += text
+        let schedule = !scheduled
+        scheduled = true
+        lock.unlock()
+        if schedule { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { MainActor.assumeIsolated { self.flushNow() } } }
+    }
+
+    @MainActor func flushNow() {
+        lock.lock()
+        let text = pending
+        pending = ""
+        scheduled = false
+        lock.unlock()
+        if !text.isEmpty { deliver(text) }
+    }
 }
