@@ -130,6 +130,8 @@ class Lxl:
             n += 1
             RELAUNCHES.append(name)
             code, out, dt = self.run1(f"{name} (after relaunch {n})", script, cwd, env, timeout, show, login, trace)
+        if PLAN and code != 0 and not trace and not name.startswith("lsp"):   # for the logs: where it failed
+            self.run1(f"{name} (traced)", script, cwd, env, timeout, 1, login, True)
         return code, out, dt
 
     def run1(self, name, script, cwd, env, timeout, show, login, trace):

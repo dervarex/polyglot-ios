@@ -90,8 +90,9 @@ are case-sensitive, and Debian has files differing only in case). It then runs e
   to its log (registers, si_addr, the code around pc).
 - Input `plan: 1` (`sync.sh --plan`, implies `--txm`): as the app since 2026-12-25 ([code-plan.md](code-plan.md)).
   Every lxl run is a launch that prepares the code plan (`work/lxl-plan.txt`, starting empty) and lets the fake
-  debugger go at once. A step that found code memory missing runs once more (the relaunch); the summary lists
-  those steps, and `logs/lxl-plan.txt` is the plan at the end. The lxl workflow (`ci/macos.sh`) does the same for
+  debugger go at once. A step that found code memory missing (any lxl line with "relaunch through StikDebug")
+  runs again, up to 3 times (the relaunches); the summary lists those steps, and `logs/lxl-plan.txt` is the
+  plan at the end. A step that still fails runs once more with `--trace`, for its log only (`... (traced)`). The lxl workflow (`ci/macos.sh`) does the same for
   hello, spawn, rustc, cargo, jit and fault (`*-plan`, `*-plan-2` after a relaunch). `jit-plan` fails one check
   by design: mprotect of plain memory to exec cannot work after the detach.
 - Artifact `ios-e2e`: `results.txt` (RESULT lines), `e2e.txt` (all output), `logs/NNN-<step>.txt` (each step's

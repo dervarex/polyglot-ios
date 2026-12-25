@@ -52,6 +52,11 @@ cannot be prepared by a script that has already detached."
      Without that, apt died at the first library it missed and each launch got one step further (the base install
      took 3 relaunches on the Mac); with it the first launch ran apt, dpkg, perl, git and curl with no miss (161 MB
      in 133 spans under qemu).
+   - Small files of that list get 3 copies (apt runs its helpers `sqv` and `store` three at once, each with
+     its own copy of every library; with one copy the base install still took 3 relaunches on the Mac). That
+     first launch prepares about 270 MB in 355 regions. On the iPad a region costs about 5-7 ms and a MB about
+     1.75 ms (measured: 24 regions/12 MB 0.15 s, 40 regions/177 MB 0.59 s), so about 2.6 s; unused copies are
+     dropped after 2 launches.
    - Predicted spans get stub pools of code/16 a side (at least 64 KB, at most what a load with the debugger
      starts with), not that start size itself (512 KB a side at least): 130 small programs would otherwise cost
      130 MB of pools. Stubs take 0.2% (Debian's LLVM) to 4% (rustup's librustc_driver) of the code; 3% a side

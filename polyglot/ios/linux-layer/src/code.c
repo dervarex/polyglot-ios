@@ -2096,7 +2096,7 @@ static void base_wants(const struct pent *e, int ne, char (*want_l)[256], char *
     if (!q || !seen) { free(q); free(seen); return; }
     int nq = 0, head = 0, ns = 0;
     for (int i = 0; base_programs[i] && nq < 1024; i++) snprintf(q[nq++], 256, "%s", base_programs[i]);
-    while (head < nq && *nw < 256 && ns < 256) {
+    while (head < nq && *nw < 512 && ns < 256) {
         char g[256];
         snprintf(g, sizeof g, "%s", q[head++]);
         uint64_t k[3];
@@ -2106,8 +2106,11 @@ static void base_wants(const struct pent *e, int ne, char (*want_l)[256], char *
         for (int i = 0; i < ne && !dup; i++) dup = e[i].keyed && !memcmp(e[i].key, k, sizeof k);
         if (dup) continue;
         memcpy(seen[ns++], k, sizeof k);
-        guess_l[*nw] = 1;
-        snprintf(want_l[(*nw)++], 256, "%s", g);
+        /* (3 copies of a small one: apt runs its helpers, sqv and store, three at once, each with its own copy) */
+        for (int c = code_of(g) < (4u << 20) ? 3 : 1; c > 0 && *nw < 512; c--) {
+            guess_l[*nw] = 1;
+            snprintf(want_l[(*nw)++], 256, "%s", g);
+        }
         char need[32][256];
         int n = needs_of(g, need, 32);
         for (int i = 0; i < n && nq < 1024; i++) {   /* (libc is named by everything: once in the queue) */
@@ -2144,8 +2147,8 @@ int code_plan_prepare(const char *path, char *msg, size_t msgsz) {
     int ne = 0, bad = 0;
     long old = 0;
     FILE *f = fopen(path, "r");
-    char (*want_l)[256] = calloc(256, sizeof *want_l);
-    char guess_l[256];
+    char (*want_l)[256] = calloc(512, sizeof *want_l);
+    char guess_l[512];
     int nw = 0;
     while (f && fgets(line, 16384, f)) {
         line[strcspn(line, "\n")] = 0;
