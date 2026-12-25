@@ -234,7 +234,7 @@ static int note_miss(uint64_t lo, uint64_t hi) {
     struct resv *r = resv_of(lo, hi);
     code_missed();
     if (!r) {
-        lxl_log("write+exec memory at %#llx (%llu KB) was not prepared at launch", (unsigned long long)lo, (unsigned long long)((hi - lo) >> 10));
+        lxl_log("write+exec memory at %#llx (%llu KB) was not prepared at launch (relaunch through StikDebug: then it is)", (unsigned long long)lo, (unsigned long long)((hi - lo) >> 10));
         return 0;
     }
     if (!r->nuse) r->learn = 1;   /* (nothing of it was prepared: a program never seen with this reservation) */

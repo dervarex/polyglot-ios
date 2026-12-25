@@ -132,10 +132,10 @@ rm -f "$PLAN"
 plan_run() {   # NAME SECONDS CMD...
     local name=$1 secs=$2; shift 2
     LXL_FAKE_TXM=1 LXL_PLAN=$PLAN LXL_DETACH=1 LXL_STATS=1 run "$name-plan" "$secs" "$@"
-    if grep -q "prepared at launch (relaunch" "$OUT/$name-plan.txt"; then
+    if grep -q "relaunch through StikDebug" "$OUT/$name-plan.txt"; then
         res "$name-plan: code memory missing, relaunch"
         LXL_FAKE_TXM=1 LXL_PLAN=$PLAN LXL_DETACH=1 LXL_STATS=1 run "$name-plan-2" "$secs" "$@"
-        grep -q "prepared at launch (relaunch" "$OUT/$name-plan-2.txt" && res "$name-plan-2 STILL missing code memory"
+        grep -q "relaunch through StikDebug" "$OUT/$name-plan-2.txt" && res "$name-plan-2 STILL missing code memory"
     fi
 }
 plan_run hello 60 build/lxl --root $ROOT --timeout 50 -- /root/hello a b

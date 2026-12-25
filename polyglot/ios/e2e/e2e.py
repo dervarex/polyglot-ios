@@ -126,7 +126,7 @@ class Lxl:
     def run(self, name, script, cwd="/root", env=(), timeout=1200, show=40, login=True, trace=False):
         code, out, dt = self.run1(name, script, cwd, env, timeout, show, login, trace)
         n = 0   # as the app: relaunch, then the same again (an install may need more than one)
-        while PLAN and code != 0 and "prepared at launch (relaunch" in out and n < 3:
+        while PLAN and code != 0 and "relaunch through StikDebug" in out and n < 3:
             n += 1
             RELAUNCHES.append(name)
             code, out, dt = self.run1(f"{name} (after relaunch {n})", script, cwd, env, timeout, show, login, trace)
