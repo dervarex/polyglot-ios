@@ -123,14 +123,35 @@ class Lxl:
             a += ["--env", e]
         return a + ["--", "/bin/bash"] + (["-l"] if login else []) + ["-c", script]
 
-    def run(self, name, script, cwd="/root", env=(), timeout=1200, show=40, login=True, trace=False):
+    def forget_failed_cargo_probes(self):
+        """As the app at launch (LinuxSystem.forgetFailedCargoProbes): cargo caches its compiler probes in
+        target/.rustc_info.json, failures too; one that found no code memory would fail every later build."""
+        home = os.path.join(self.root, "root")
+        for d, subs, files in os.walk(home):
+            if d[len(home):].count(os.sep) >= 4 or os.path.basename(d) == "target":
+                subs[:] = []
+            subs[:] = [x for x in subs if x not in (".rustup", ".cargo", ".cache", "node_modules", ".git")]
+            if os.path.basename(d) == "target" and ".rustc_info.json" in files:
+                f = os.path.join(d, ".rustc_info.json")
+                try:
+                    if '"success":false' in open(f, errors="replace").read():
+                        os.remove(f)
+                        print(f"(relaunch: removed {f[len(self.root):]}, it held a failed compiler probe)")
+                except OSError:
+                    pass
+
+    def run(self, name, script, cwd="/root", env=(), timeout=1200, show=40, login=True, trace=False, expect_fail=False,
+            install=False):
         code, out, dt = self.run1(name, script, cwd, env, timeout, show, login, trace)
-        n = 0   # as the app: relaunch, then the same again (an install may need more than one)
-        while PLAN and code != 0 and "relaunch through StikDebug" in out and n < 3:
+        n = 0   # as the app: relaunch, then the same again (an install may need more than one; the app runs an
+        #        install again after a miss even if it ended well: the JDK's then falls back to Zero, the rerun
+        #        puts the JIT VM first again)
+        while PLAN and (code != 0 or install) and "relaunch through StikDebug" in out and n < 3:
             n += 1
             RELAUNCHES.append(name)
+            self.forget_failed_cargo_probes()
             code, out, dt = self.run1(f"{name} (after relaunch {n})", script, cwd, env, timeout, show, login, trace)
-        if PLAN and code != 0 and not trace and not name.startswith("lsp"):   # for the logs: where it failed
+        if PLAN and code != 0 and not trace and not expect_fail and not name.startswith("lsp"):   # for the logs: where it failed
             self.run1(f"{name} (traced)", script, cwd, env, timeout, 1, login, True)
         return code, out, dt
 
@@ -303,7 +324,7 @@ def main():
             if dep in installed:
                 continue
             d = langs[dep]
-            if a.reuse and lx.run(f"check {dep} (reuse)", d["check"], timeout=300)[0] == 0:
+            if a.reuse and lx.run(f"check {dep} (reuse)", d["check"], timeout=300, expect_fail=True)[0] == 0:
                 result(f"install {dep}", True, "already installed")
                 installed.add(dep)
                 continue
@@ -311,7 +332,7 @@ def main():
             shutil.rmtree(dest, ignore_errors=True)
             shutil.copytree(d["_dir"], dest, symlinks=True)
             script = f"cd /opt/polyglot/languages/{dep} && POLYGLOT_LANG={dep} bash -c 'set -euo pipefail; . /opt/polyglot/lib.sh; . /opt/polyglot/ios-lib.sh; . ./{d.get('install', 'install.sh')}'"
-            code, out, dt = lx.run(f"install {dep}", script, timeout=1500, show=60)
+            code, out, dt = lx.run(f"install {dep}", script, timeout=1500, show=60, install=True)
             if code != 0 and "dpkg" in out:   # (tells whether a crash in a package script happens every time)
                 rc, _, _ = lx.run(f"install {dep}: dpkg --configure -a again", "dpkg --configure -a && apt-get -y -f install", timeout=900, show=60)
                 print(f"retry of the package scripts: exit {rc}")
@@ -358,7 +379,7 @@ def main():
             shutil.copy(src, dst)
             cmd = st.get("errorCommand") or spec.get("runFile")
             env = [f"PROJECT={pdir}", f"NAME={name}", f"OUT=/tmp/polyglot/{name}", f"FILE={pdir}/{t['open']}"]
-            code, out, dt = lx.run(f"{lid} error sample", 'mkdir -p "$OUT" && cd "$PROJECT" && { ' + cmd + "\n}", cwd=pdir, env=env)
+            code, out, dt = lx.run(f"{lid} error sample", 'mkdir -p "$OUT" && cd "$PROJECT" && { ' + cmd + "\n}", cwd=pdir, env=env, expect_fail=True)
             line = str(st["errorLine"])
             # (file:3: as gcc/rustc/python write it, "file.js:3" alone on a line as node does, line 3, (3,)
             seen = re.search(rf"(:{line}:|:{line}$|line {line}\b|\({line},)", out, re.M) is not None

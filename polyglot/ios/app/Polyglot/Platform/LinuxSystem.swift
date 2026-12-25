@@ -66,6 +66,27 @@ final class LinuxSystem: LinuxRunner {
         planMessage = String(cString: msg)
         pg_detach()
         detached = true
+        if extracted { forgetFailedCargoProbes() }
+    }
+
+    /// cargo keeps what `rustc -vV` and its other compiler probes answered in `target/.rustc_info.json`, failures
+    /// too, and does not ask again until rustc changes. A probe that found no code memory (exit 127) would fail
+    /// every later build of that project, relaunch or not: such a file goes (cargo writes a new one).
+    func forgetFailedCargoProbes() {
+        let home = root.appendingPathComponent("root")
+        guard let it = fm.enumerator(at: home, includingPropertiesForKeys: [.isDirectoryKey]) else { return }
+        for case let url as URL in it {
+            if it.level > 4 || [".rustup", ".cargo", ".cache", "node_modules", ".git"].contains(url.lastPathComponent) {
+                it.skipDescendants()
+                continue
+            }
+            guard url.lastPathComponent == "target" else { continue }
+            it.skipDescendants()
+            let info = url.appendingPathComponent(".rustc_info.json")
+            if let d = try? Data(contentsOf: info), String(decoding: d, as: UTF8.self).contains("\"success\":false") {
+                try? fm.removeItem(at: info)
+            }
+        }
     }
 
     /// Programs that found no code memory since this launch (0 when the debugger is still attached).

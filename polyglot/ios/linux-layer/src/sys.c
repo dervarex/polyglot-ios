@@ -400,7 +400,7 @@ static void proc_end(struct proc *p, int status) {
     pthread_mutex_lock(&plock);
     if (p->used && !p->ended) {
         p->ended = 1;
-        p->gen++;
+        __atomic_add_fetch(&p->gen, 1, __ATOMIC_SEQ_CST);   /* (seq_cst: against guest_enter, then stopped(), of its threads) */
         p->status = status;
         p->vfork_done = 1;
         for (int g = 0; g < NFD; g++) if (p->fd[g] >= 0) { hs[nh++] = p->fd[g]; p->fd[g] = -1; }
@@ -1415,7 +1415,7 @@ static long sys_execve(int dirfd, const char *path, char *const *argv, char *con
         static int hs[NFD];
         int nh = 0;
         pthread_mutex_lock(&plock);
-        me->gen++;
+        __atomic_add_fetch(&me->gen, 1, __ATOMIC_SEQ_CST);
         my_gen = me->gen;
         for (int g = 0; g < NFD; g++)
             if (me->fd[g] >= 0 && me->cloexec[g]) { hs[nh++] = me->fd[g]; me->fd[g] = -1; }
@@ -2029,14 +2029,14 @@ static long sys_sigreturn(struct regs *r) {
 
 static _Noreturn void resume_program(struct regs *g, uint64_t sp, uint64_t pc) {
     sys_out();
-    if (stopped()) quit_thread();
     guest_enter();
+    if (stopped()) quit_thread();
     lxl_resume(g, sp, pc);
 }
 static _Noreturn void resume_exact(struct regs *g, uint64_t sp, uint64_t pc) {
     sys_out();
-    if (stopped()) quit_thread();
     guest_enter();
+    if (stopped()) quit_thread();
     lxl_resume_exact(g, sp, pc);
 }
 
@@ -2064,6 +2064,10 @@ _Noreturn void sys_fault(struct lxl_fault *f, struct regs *g) {
         lxl_crash_report(sig, f->addr, f->pc, f->x[30], f->sp, f->x, in_program ? f->how : "in lxl");
         lxl_crash_exit(sig);
     }
+    /* the frame goes on the program's stack: its memory must stay while it is written (another thread may end the
+     * process now: the JVM's threads fault together in code memory that was not prepared, the first one ends it) */
+    guest_enter();
+    if (stopped()) quit_thread();
     static __thread struct regs h;
     h = *g;
     for (int i = 0; i < 31; i++) h.x[i] = f->x[i];
@@ -2484,8 +2488,9 @@ void lxl_syscall(struct regs *r) {
     case L_write: case L_writev: case L_sendto: case L_sendmsg: case L_sendmmsg: case L_connect: ev_touched(hfd((long)r->x[0]), 1); break;
     }
     sys_out();
+    guest_enter();   /* (first: a process that ends after the check below gives its memory back only once this thread
+                      * left it, and a signal frame may be written there next) */
     if (stopped()) quit_thread();
-    guest_enter();
     if (ret == -LE_NOSYS - 1000) {
         static uint8_t told[512];
         if (nr < 0 || nr >= 512 || !told[nr]) {

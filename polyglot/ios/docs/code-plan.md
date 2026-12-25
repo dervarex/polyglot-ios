@@ -56,7 +56,10 @@ cannot be prepared by a script that has already detached."
      its own copy of every library; with one copy the base install still took 3 relaunches on the Mac). That
      first launch prepares about 270 MB in 355 regions. On the iPad a region costs about 5-7 ms and a MB about
      1.75 ms (measured: 24 regions/12 MB 0.15 s, 40 regions/177 MB 0.59 s), so about 2.6 s; unused copies are
-     dropped after 2 launches.
+     dropped after 2 launches. Under qemu, from an empty plan: `apt-get update`, `apt-get install --reinstall
+     tree` (dpkg, its scripts) and the program itself ran in the first launch with no miss (274 MB in 355
+     regions; stub pools 62 MB, of which 5.8 MB were used: a used span's pools shrink to twice their use next
+     launch).
    - Predicted spans get stub pools of code/16 a side (at least 64 KB, at most what a load with the debugger
      starts with), not that start size itself (512 KB a side at least): 130 small programs would otherwise cost
      130 MB of pools. Stubs take 0.2% (Debian's LLVM) to 4% (rustup's librustc_driver) of the code; 3% a side
@@ -153,3 +156,22 @@ Bugs the Mac run found that qemu had hidden (fixed 2026-12-25):
 
 Under qemu a program that runs code in plain memory (the learning JVM) crashes qemu itself, not only the
 program. The plan is already written by then (it is saved at the miss).
+
+### Found on the Mac with the plan (2026-12-25, later)
+
+- **cargo caches failed compiler probes.** `target/.rustc_info.json` keeps the answers of `rustc -vV` (and of
+  `clippy-driver rustc -vV`, the target-info probe), failures included, until rustc itself changes. A probe that
+  found no code memory (exit 127) made every later `cargo clippy` of that project fail after the relaunch, with
+  no lxl line (cargo never started the program again). The app deletes such files at launch
+  (`LinuxSystem.forgetFailedCargoProbes`: a `target/.rustc_info.json` under /root holding `"success":false`), the
+  e2e before each relaunch rerun. Turning the cache off (`CARGO_CACHE_RUSTC_INFO=0`) would cost two compiler
+  starts per cargo command.
+- **Signal frames into memory that was given back.** A thread on its way back to program code checked whether its
+  process had ended and only then counted itself as running in its memory (`guest_enter`); the fault path wrote
+  a signal frame without counting itself at all. A process that ended in between (the JVM's threads fault
+  together in JIT memory of a learning launch; the first one ends the JVM) had its memory given back, and the
+  frame write crashed lxl itself (signal 7/11 "in lxl", in memset/memcpy). Now: `guest_enter` first, then the
+  check, in every path back to program code and before a fault's frame is written.
+- **The e2e is one launch per step**, so a plan ages about 50 times faster than in the app: dpkg-deb, last used
+  in the base install, was gone 30 steps later at the JDK install (one more relaunch). In the app a launch is an
+  app start; after 10 starts without an install the first install needs one relaunch.
