@@ -2029,6 +2029,22 @@ static size_t seed_pool(uint64_t code) {   /* stubs: about 1-2% of the code; eac
 }
 
 /* a span for a file that was never loaded: its program headers say where its code goes */
+/* a program (it names an interpreter) or ld.so (by name): lxl's own loader maps it, not glibc's */
+static int loaded_by_lxl(const char *gpath) {
+    const char *b = strrchr(gpath, '/');
+    if (!strncmp(b ? b + 1 : gpath, "ld-linux", 8)) return 1;
+    char host[4096];
+    if (path_host(L_AT_FDCWD, gpath, host, sizeof host, 1) != 0) return 0;
+    int fd = open(host, O_RDONLY | O_CLOEXEC), r = 0;
+    if (fd < 0) return 0;
+    Elf64_Ehdr eh;
+    Elf64_Phdr ph[64];
+    if (pread(fd, &eh, sizeof eh, 0) == sizeof eh && eh.e_phentsize == sizeof ph[0] && eh.e_phnum && eh.e_phnum <= 64 &&
+        pread(fd, ph, (size_t)eh.e_phnum * sizeof ph[0], (off_t)eh.e_phoff) == (ssize_t)((size_t)eh.e_phnum * sizeof ph[0]))
+        for (int i = 0; i < eh.e_phnum; i++) if (ph[i].p_type == 3 /* PT_INTERP */) r = 1;
+    close(fd);
+    return r;
+}
 static int pent_predict(const char *gpath, struct pent *e) {
     char host[4096];
     if (path_host(L_AT_FDCWD, gpath, host, sizeof host, 1) != 0) return -1;
@@ -2038,12 +2054,17 @@ static int pent_predict(const char *gpath, struct pent *e) {
     int ok = layout_of(fd, &L) == 0 && file_key(fd, e->key);
     close(fd);
     if (!ok) return -1;
-    /* (what glibc's ld.so reserves: the image and one alignment more, or two alignments for a small one) */
-    e->len = round_up(L.align > lxl_page ? (L.extent >= L.align ? L.extent + L.align : 2 * L.align) : L.extent, 16384);   /* (as reserve() rounds it) */
+    /* (a library: what glibc's ld.so reserves, the image and one alignment more, or two alignments for a small one;
+     * a program and ld.so itself: lxl's loader, just the image; rounded as reserve() rounds it) */
+    int lib = !loaded_by_lxl(gpath);
+    e->len = round_up(lib && L.align > lxl_page ? (L.extent >= L.align ? L.extent + L.align : 2 * L.align) : L.extent, 16384);
     e->area = round_up(e->len, SPAN_ALIGN);
     e->img = 0;
     e->align = L.align;
-    e->pool_lo = e->pool_hi = pool_for(e->len);   /* (as a load with the debugger there: never seen, its need is not known) */
+    /* (never seen: its stub need is not known; stubs take about 1% of the code, give each pool 3%, at most what a load
+     * with the debugger starts with; a pool used up grows next launch) */
+    size_t pc = round_up(L.code / 32, SPAN_ALIGN), pf = pool_for(e->len);
+    e->pool_lo = e->pool_hi = pc < SPAN_ALIGN ? SPAN_ALIGN : pc > pf ? pf : pc;
     e->n = 0;
     for (int i = 0; i < L.n && e->n < 40; i++)
         if (L.seg[i].x) { e->r[e->n][0] = L.seg[i].lo; e->r[e->n][1] = L.seg[i].hi - L.seg[i].lo; e->n++; }
@@ -2051,6 +2072,51 @@ static int pent_predict(const char *gpath, struct pent *e) {
     e->last = (int)launch_no;
     snprintf(e->path, sizeof e->path, "%s", gpath);
     return 0;
+}
+
+/* A young plan (first launches, a new Linux root) knows nothing of the programs every install runs: apt dies at
+ * the first library it misses, the next launch gets one step further. So the core programs of Debian and what they
+ * need are prepared too, as guesses (dropped after 2 launches if nothing ran them). */
+static const char *base_programs[] = {
+    "/usr/bin/bash", "/usr/bin/dash", "/usr/bin/apt-get", "/usr/bin/apt", "/usr/bin/apt-config", "/usr/bin/dpkg",
+    "/usr/bin/dpkg-deb", "/usr/bin/dpkg-query", "/usr/bin/dpkg-split", "/usr/bin/dpkg-divert", "/usr/bin/dpkg-trigger",
+    "/usr/bin/dpkg-maintscript-helper", "/usr/bin/update-alternatives", "/usr/lib/apt/methods/http",
+    "/usr/lib/apt/methods/gpgv", "/usr/lib/apt/methods/sqv", "/usr/lib/apt/methods/store", "/usr/lib/apt/methods/file",
+    "/usr/lib/apt/methods/copy", "/usr/bin/sqv", "/usr/bin/gpgv", "/usr/bin/perl", "/usr/bin/tar", "/usr/bin/gzip",
+    "/usr/bin/xz", "/usr/bin/zstd", "/usr/bin/curl", "/usr/sbin/ldconfig", "/usr/bin/ls", "/usr/bin/cat", "/usr/bin/cp",
+    "/usr/bin/mv", "/usr/bin/rm", "/usr/bin/ln", "/usr/bin/mkdir", "/usr/bin/chmod", "/usr/bin/chown", "/usr/bin/sed",
+    "/usr/bin/grep", "/usr/bin/find", "/usr/bin/env", "/usr/bin/head", "/usr/bin/tail", "/usr/bin/sort", "/usr/bin/tr",
+    "/usr/bin/cut", "/usr/bin/readlink", "/usr/bin/dirname", "/usr/bin/basename", "/usr/bin/uname", "/usr/bin/id",
+    "/usr/bin/touch", "/usr/bin/stat", "/usr/bin/test", "/usr/bin/expr", "/usr/bin/wc", "/usr/bin/date",
+    "/usr/bin/sha256sum", "/usr/bin/md5sum", "/usr/bin/install", "/usr/bin/git", "/usr/bin/python3", NULL };
+static void base_wants(const struct pent *e, int ne, char (*want_l)[256], char *guess_l, int *nw) {
+    char (*q)[256] = calloc(1024, sizeof *q);
+    uint64_t (*seen)[3] = calloc(256, sizeof *seen);
+    if (!q || !seen) { free(q); free(seen); return; }
+    int nq = 0, head = 0, ns = 0;
+    for (int i = 0; base_programs[i] && nq < 1024; i++) snprintf(q[nq++], 256, "%s", base_programs[i]);
+    while (head < nq && *nw < 256 && ns < 256) {
+        char g[256];
+        snprintf(g, sizeof g, "%s", q[head++]);
+        uint64_t k[3];
+        if (!path_key(g, k)) continue;   /* (not in this root) */
+        int dup = 0;
+        for (int i = 0; i < ns && !dup; i++) dup = !memcmp(seen[i], k, sizeof k);
+        for (int i = 0; i < ne && !dup; i++) dup = e[i].keyed && !memcmp(e[i].key, k, sizeof k);
+        if (dup) continue;
+        memcpy(seen[ns++], k, sizeof k);
+        guess_l[*nw] = 1;
+        snprintf(want_l[(*nw)++], 256, "%s", g);
+        char need[32][256];
+        int n = needs_of(g, need, 32);
+        for (int i = 0; i < n && nq < 1024; i++) {   /* (libc is named by everything: once in the queue) */
+            int there = 0;
+            for (int j = 0; j < nq && !there; j++) there = !strcmp(q[j], need[i]);
+            if (!there) memcpy(q[nq++], need[i], 256);
+        }
+    }
+    free(q);
+    free(seen);
 }
 
 static int by_start(const void *a, const void *b) {
@@ -2118,6 +2184,9 @@ int code_plan_prepare(const char *path, char *msg, size_t msgsz) {
     }
     if (f) fclose(f);
     launch_no = old + 1;
+    int nkeyed = 0;
+    for (int i = 0; i < ne; i++) nkeyed += e[i].keyed;
+    if (nkeyed < 40 && want_l) base_wants(e, ne, want_l, guess_l, &nw);
     for (int i = 0; i < nw && ne < NSPAN; i++)   /* (one more span each, also for a file that has one) */
         if (pent_predict(want_l[i], &e[ne]) == 0) {
             if (guess_l[i]) e[ne].last = (int)launch_no - PLAN_KEEP + 1;   /* (a guess: dropped after 2 launches unused) */
