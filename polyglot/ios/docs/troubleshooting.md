@@ -69,14 +69,14 @@ With `E2E_TIME_FACTOR=10` a hanging install waits up to 4 hours for lxl's thread
 ## Install / apt / dpkg
 
 **`E: Release file for … InRelease is expired (invalid since …)`**, after `Hit:` lines (iPad, 2026-12-25)
-apt kept index files older than Debian's current ones (`Hit` = the server said nothing changed) and then found
-them expired. The cause is not known yet: on a Debian set up on 2026-12-22 or later, lists apt fetched cannot
-be expired on the 25th if the device's clock is right, and on the Mac a second `apt-get update` behaves
-(`Hit` only when nothing changed). Checks that tell: `date -u` in the terminal (the time Linux sees is the
-device's), and `ls -l --time-style=full-iso /var/lib/apt/lists/` with `grep -h -E '^(Date|Valid-Until)'
-/var/lib/apt/lists/*InRelease` (apt sets each list's time to the server's Last-Modified). What the scripts do
-now (`apt_update` in `lib.sh`): lists apt cannot use (expired, not valid yet, broken) are removed and fetched
-again once; if they still look expired, the install says which time Linux sees.
+Debian's image ships apt lists of its build day (2026-12-17 here). The app's unpacker (`linux-layer/app/untar.c`)
+did not keep file times, so they had the time of unpacking; apt asks the server "changed since <the list's
+time>?", the server said no, and apt kept the image's lists for good, until they expired a week after the image
+was built. Found with `date -u` (right) and the lists' `Date:` lines (2026-12-17, files dated that day's
+evening). Fixed: untar keeps modification times (files, directories, links, pax `mtime`); `apt_update` in
+`lib.sh` removes lists apt cannot use (expired, not valid yet, broken) and fetches them again once (that
+repairs a Debian unpacked before the fix), and says which time Linux sees if they still look expired. The Mac
+e2e never showed it: it unpacks with Python's tarfile, which keeps times.
 
 **`/usr/bin/python3.13: not a position-independent 64-bit arm program` in a postinst** (installing node,
 cmake, …)

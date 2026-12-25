@@ -1,5 +1,8 @@
 /* Unpacks a .tar.gz (ustar, GNU long names, pax headers) with zlib: the Linux root directory shipped
- * inside the iPad app. Regular files, directories, symlinks and hard links; names with ".." are refused. */
+ * inside the iPad app. Regular files, directories, symlinks and hard links; names with ".." are refused.
+ * Modification times are kept: apt asks the server "changed since <the list's time>?", so lists shipped in the
+ * image that got the time of unpacking were never fetched again (the iPad kept Debian's lists of the image's
+ * build day until they expired, 2026-12-25). */
 #include "untar.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -92,7 +95,7 @@ static char *read_data(gzFile z, unsigned long long size) {   /* a long name or 
     return b;
 }
 
-static void pax(const char *rec, char **path, char **link, unsigned long long *size) {
+static void pax(const char *rec, char **path, char **link, unsigned long long *size, long long *mtime) {
     const char *p = rec;
     while (*p) {
         char *end;
@@ -105,7 +108,11 @@ static void pax(const char *rec, char **path, char **link, unsigned long long *s
             char *v = strndup(eq + 1, vl);
             if (kl == 4 && !memcmp(kv, "path", 4)) { free(*path); *path = v; }
             else if (kl == 8 && !memcmp(kv, "linkpath", 8)) { free(*link); *link = v; }
-            else { if (kl == 4 && !memcmp(kv, "size", 4)) *size = strtoull(v, NULL, 10); free(v); }
+            else {
+                if (kl == 4 && !memcmp(kv, "size", 4)) *size = strtoull(v, NULL, 10);
+                else if (kl == 5 && !memcmp(kv, "mtime", 5)) *mtime = strtoll(v, NULL, 10);   /* (seconds.fraction) */
+                free(v);
+            }
         }
         p = stop;
     }
@@ -121,7 +128,10 @@ int untar_gz(const char *tgz, const char *dest, struct untar_stats *st, char *er
     if (mkdirs(dpath, 0755) != 0) { snprintf(err, errsz, "mkdir %s: %s", dest, strerror(errno)); gzclose(z); return -1; }
     char *longname = NULL, *longlink = NULL;
     unsigned long long paxsize = 0;
+    long long paxmtime = -1;
     int have_paxsize = 0, zeros = 0, rc = -1;
+    struct dirtime { char *path; long long mtime; } *dirs = NULL;   /* set at the end: entries change them */
+    size_t ndirs = 0, capdirs = 0;
     char *buf = malloc(1u << 20);
     if (!buf) { gzclose(z); return -1; }
     for (;;) {
@@ -138,11 +148,14 @@ int untar_gz(const char *tgz, const char *dest, struct untar_stats *st, char *er
             if (!d) { snprintf(err, errsz, "bad long name"); break; }
             if (type == 'L') { free(longname); longname = d; }
             else if (type == 'K') { free(longlink); longlink = d; }
-            else { unsigned long long ps = 0; pax(d, &longname, &longlink, &ps); if (ps) { paxsize = ps; have_paxsize = 1; } free(d); }
+            else { unsigned long long ps = 0; pax(d, &longname, &longlink, &ps, &paxmtime); if (ps) { paxsize = ps; have_paxsize = 1; } free(d); }
             continue;
         }
         if (type == 'g') { if (skip(z, (size + 511) & ~511ull) != 0) break; continue; }
         if (have_paxsize) { size = paxsize; have_paxsize = 0; }
+        long long mtime = paxmtime >= 0 ? paxmtime : (long long)octal((char *)h + 136, 12);
+        paxmtime = -1;
+        struct timespec times[2] = { { .tv_sec = mtime, .tv_nsec = 0 }, { .tv_sec = mtime, .tv_nsec = 0 } };
         char name[1024], lname[1024];
         if (longname) snprintf(name, sizeof name, "%s", longname);
         else if (h[345] && !memcmp(h + 257, "ustar", 5)) snprintf(name, sizeof name, "%.155s/%.100s", (char *)h + 345, (char *)h);
@@ -165,9 +178,18 @@ int untar_gz(const char *tgz, const char *dest, struct untar_stats *st, char *er
         if (type == '5') {
             if (mkdirs(path, mode ? mode | 0700 : 0755) != 0) { snprintf(err, errsz, "mkdir %s: %s", path, strerror(errno)); break; }
             st->dirs++;
+            if (ndirs == capdirs) {
+                capdirs = capdirs ? 2 * capdirs : 1024;
+                struct dirtime *nd = realloc(dirs, capdirs * sizeof *dirs);
+                if (!nd) { snprintf(err, errsz, "out of memory"); break; }
+                dirs = nd;
+            }
+            dirs[ndirs].path = strdup(path);
+            dirs[ndirs++].mtime = mtime;
         } else if (type == '2') {
             unlink(path);
             if (symlink(lname, path) != 0) { snprintf(err, errsz, "symlink %s: %s", path, strerror(errno)); break; }
+            utimensat(AT_FDCWD, path, times, AT_SYMLINK_NOFOLLOW);
             st->links++;
         } else if (type == '1') {
             char target[4096];
@@ -188,6 +210,7 @@ int untar_gz(const char *tgz, const char *dest, struct untar_stats *st, char *er
                 if (read_full(z, buf, k) != 0 || write(fd, buf, k) != (ssize_t)k) { bad = 1; break; }
                 left -= k;
             }
+            if (!bad) futimens(fd, times);
             close(fd);
             if (bad) { snprintf(err, errsz, "write %s failed", path); break; }
             if (skip(z, ((size + 511) & ~511ull) - size) != 0) break;
@@ -197,6 +220,14 @@ int untar_gz(const char *tgz, const char *dest, struct untar_stats *st, char *er
             if (skip(z, (size + 511) & ~511ull) != 0) break;   /* devices, fifos: not needed */
         }
     }
+    for (size_t i = ndirs; i-- > 0;) {
+        if (dirs[i].path) {
+            struct timespec t[2] = { { .tv_sec = dirs[i].mtime, .tv_nsec = 0 }, { .tv_sec = dirs[i].mtime, .tv_nsec = 0 } };
+            if (rc == 0) utimensat(AT_FDCWD, dirs[i].path, t, 0);
+            free(dirs[i].path);
+        }
+    }
+    free(dirs);
     free(buf);
     free(longname);
     free(longlink);

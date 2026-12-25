@@ -26,9 +26,10 @@ apt_install() {
   local log=/tmp/polyglot-apt-install.log rc
   apt-get install -y --no-install-recommends "$@" 2>&1 | tee "$log" && return 0
   rc=${PIPESTATUS[0]}
-  # lists from earlier today can name packages the mirror has replaced since: update them and try once more
+  # lists from earlier today (or kept by mistake) can name packages the mirror has replaced since: fetch them
+  # anew and try once more
   if [ "$fresh" = 1 ] && grep -qE "404 +Not Found|Unable to fetch some archives|Unable to locate package|has no installation candidate" "$log"; then
-    apt_update
+    apt_update clean
     apt-get install -y --no-install-recommends "$@"
   else
     return "$rc"
@@ -37,9 +38,13 @@ apt_install() {
 
 # apt_update: refreshes the package lists. Lists apt cannot use (expired, not valid yet, broken: what an update
 # that was cut off can leave) are removed and fetched again once. Fails with apt's exit code.
+# "apt_update clean": starts without the old lists (apt asks the server "changed since <the list's time>?", so a
+# list whose time is newer than its content is never fetched again: the iPad app unpacked Debian without file
+# times until 2026-12-25 and kept the image's lists until they expired).
 apt_update() {
   local log=/tmp/polyglot-apt-update.log rc
   rm -f /var/lib/apt/lists/.polyglot-updated
+  [ "${1:-}" = clean ] && rm -rf /var/lib/apt/lists/*
   apt-get update 2>&1 | tee "$log" && ! grep -q "^E: " "$log" && { touch /var/lib/apt/lists/.polyglot-updated; return 0; }
   rc=${PIPESTATUS[0]}; [ "$rc" = 0 ] && rc=100
   grep -qE "is expired|is not valid yet|Hash Sum mismatch|unexpected size|isn't valid|NOSPLIT" "$log" || return "$rc"
