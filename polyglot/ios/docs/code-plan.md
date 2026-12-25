@@ -41,7 +41,17 @@ cannot be prepared by a script that has already detached."
    span: first those of no file, then those of a file that has another free one, last any other (the file it was
    kept for may then find none). Its code segments must fall on code memory, its data off it. If nothing fits,
    the load fails with ENOMEM, the file and everything it needs (PT_INTERP, DT_NEEDED, found as ld.so would) are
-   written to the plan as wanted, and `lxl_missing()` counts it.
+   written to the plan as wanted (`w` lines), and `lxl_missing()` counts it.
+   - Every miss of a file wants one more span of it (up to 8 per launch): each live process needs its own copy
+     of a library's code (its data sits at a fixed distance from it), and `make -j` or a cmake build runs many
+     processes with libc and the compiler's libraries at once.
+   - A span that another file was fitted into keeps its plan entry too: its own file gets it back next launch
+     (until 2026-12-25 the entry was replaced by the smaller file's, and big spans such as clang's got lost).
+   - ELF files written or renamed into place in this launch (`dpkg` renames each file of a package into place)
+     are noted. If a relaunch is needed anyway, they are written as guesses (`n` lines): the next launch
+     prepares them too, and drops them after 2 launches if nothing ran them. That way an install whose new
+     programs run during the same install (postinst scripts, the check after it) costs one relaunch, not one
+     per program.
 5. **The app** shows "Relaunch Polyglot through StikDebug" when `lxl_missing() > 0`. An install that hit this
    is kept in `pendingInstalls` and runs again after the relaunch (apt then has little to do).
 

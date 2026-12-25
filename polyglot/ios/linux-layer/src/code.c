@@ -363,6 +363,7 @@ struct span {
 };
 #define NSPAN 512
 static struct span spans[NSPAN];
+static void keep_entry(const struct span *s);
 static int nspans;
 #define CODE_HIGH 0x1000000000ull   /* the iPad's code at 0x70_0000_0000 faulted on its first instruction */
 #define SPAN_ALIGN 65536ull         /* image starts and pool sizes: what Debian's arm64 files are aligned to */
@@ -682,6 +683,13 @@ static int free_span_of(const char *gpath) {   /* a free span keyed to gpath's f
     return 0;
 }
 static uint64_t (*wanted_key)[3];   /* (the same file under two names is wanted once) */
+static int times_wanted(const char *g) {
+    uint64_t k[3];
+    int have = wanted_key && path_key(g, k), n = 0;
+    for (int i = 0; i < nwanted; i++)
+        if (!strcmp(wanted[i], g) || (have && !memcmp(wanted_key[i], k, sizeof k))) n++;
+    return n;
+}
 static int is_wanted(const char *g) {
     uint64_t k[3];
     int have = wanted_key && path_key(g, k);
@@ -702,7 +710,7 @@ static void want(const char *gpath, int self) {   /* self = 0: only what gpath n
         char g[256];
         snprintf(g, sizeof g, "%s", q[head++]);
         if (head > 1 && (is_wanted(g) || free_span_of(g))) continue;
-        if (head == 1 && self && is_wanted(g)) continue;   /* (once per launch: several copies fail the same way) */
+        if (head == 1 && self && times_wanted(g) >= 8) continue;   /* (each miss is a copy running at once, up to 8) */
         if (head > 1 || self) {
             if (!path_key(g, wanted_key[nwanted])) memset(wanted_key[nwanted], 0xff, sizeof wanted_key[0]);
             snprintf(wanted[nwanted++], 256, "%s", g);
@@ -725,6 +733,61 @@ static void missing(int fd) {
     if (g[0]) want(g, 1);
     if (loading[0] && strcmp(loading, g)) want(loading, 0);   /* (and its libraries: ld.so would load them next) */
     plan_dirty = save_soon = 1;
+}
+
+/* ELF files written or renamed into place in this launch (an install, a build): when something is missing anyway,
+ * the next launch prepares their spans too, so a program the install brings does not need a relaunch of its own */
+static char (*newf)[256];
+static int nnewf;
+void code_new_file(const char *host) {
+    if (!txm || !host) return;
+    int fd = open(host, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    Elf64_Ehdr eh;
+    struct stat st;
+    int elf = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && pread(fd, &eh, sizeof eh, 0) == sizeof eh &&
+              !memcmp(eh.e_ident, ELFMAG, SELFMAG) && eh.e_type == ET_DYN && eh.e_machine == EM_AARCH64;
+    close(fd);
+    if (!elf) return;
+    char g[256];
+    path_guest_of_host(host, g, sizeof g);
+    lk();
+    if (!newf) newf = calloc(256, sizeof *newf);
+    int i = 0;
+    while (newf && i < nnewf && strcmp(newf[i], g)) i++;
+    if (newf && i == nnewf && nnewf < 256) snprintf(newf[nnewf++], 256, "%s", g);
+    ul();
+}
+void code_closing(int fd) {   /* fd is being closed: written to? */
+    int fl = fcntl(fd, F_GETFL);
+    struct stat st;
+    if (!txm || fl < 0 || (fl & O_ACCMODE) == O_RDONLY || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 4096) return;
+    char host[4096];
+#ifdef __APPLE__
+    if (fcntl(fd, F_GETPATH, host) != 0) return;
+#else
+    char link[64];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t k = readlink(link, host, sizeof host - 1);
+    if (k <= 0) return;
+    host[k] = 0;
+#endif
+    code_new_file(host);
+}
+static char (*guessed)[256];   /* new files to prepare next launch: kept 2 launches if not used */
+static int nguessed;
+static int any_span_of(const char *gpath) {
+    uint64_t k[3];
+    if (!path_key(gpath, k)) return 1;   /* (gone again: a test program of a configure script) */
+    for (int i = 0; i < nspans; i++) if (!memcmp(spans[i].key, k, sizeof k)) return 1;
+    return 0;
+}
+static void guess_new(void) {   /* (with lk) */
+    if (!n_missing || !nnewf) return;
+    if (!guessed && !(guessed = calloc(256, sizeof *guessed))) return;
+    for (int i = 0; i < nnewf && nguessed < 256; i++)
+        if (!is_wanted(newf[i]) && !any_span_of(newf[i])) snprintf(guessed[nguessed++], 256, "%s", newf[i]);
+    nnewf = 0;
 }
 
 /* Address space for an image of len bytes with stub pools right before and after it; returns the image start.
@@ -759,6 +822,7 @@ static uint8_t *reserve(void *hint, size_t len, int fd) {
             uint8_t *p = fit(&L, len, &s);
             if (p) {
                 n_fitted++;
+                if (s->key[0] != ~0ull) keep_entry(s);   /* (its file gets its span back next launch) */
                 memcpy(s->key, k, sizeof k);
                 s->len = len;
                 s->nx = 0;
@@ -1839,11 +1903,52 @@ void code_reset(int release) {
     ul();
 }
 
+/* a span's plan line (malloc'ed; NULL: not kept) */
+static char *span_line(const struct span *s) {
+    if (!s->used && launch_no - s->last > PLAN_KEEP) return NULL;
+    char *b = malloc(16384);
+    if (!b) return NULL;
+    int w = 0;
+    uint64_t a0 = (uint64_t)(uintptr_t)(s->lo + s->pool_lo), a1 = (uint64_t)(uintptr_t)pool_hi_of(s);
+    uint64_t r[40][2], area = a1 - a0, img = s->img - s->pool_lo;
+    int n = 0;
+    if (s->nxs) {   /* the file's own shape (a span it was fitted into may be much bigger) */
+        for (int k = 0; k < s->nxs; k++) { r[n][0] = s->xs[k][0]; r[n][1] = s->xs[k][1]; n++; }
+        for (int k = 0; k < s->nx; k++)
+            if (s->xoff[k] >= img) { r[n][0] = s->xoff[k] - img; r[n][1] = s->xlen[k]; n++; }
+        area = round_up(s->len, SPAN_ALIGN);
+        img = 0;
+    } else {
+        for (int k = 0; k < narenas && n < 36; k++) {
+            uint64_t lo = (uint64_t)(uintptr_t)arenas[k].rx, hi = lo + arenas[k].size;
+            if (lo < a0) lo = a0;
+            if (hi > a1) hi = a1;
+            if (lo < hi) { r[n][0] = lo - a0; r[n][1] = hi - lo; n++; }
+        }
+        for (int k = 0; k < s->nx; k++) { r[n][0] = s->xoff[k]; r[n][1] = s->xlen[k]; n++; }
+    }
+    size_t plo = s->pool_lo, phi = s->pool_hi;
+    if (s->nxs && plo != phi) plo = phi = plo > phi ? plo : phi;
+    w += snprintf(b + w, 16384 - w, "s %d %llu %llu %llu %llu %zu %zu %zu %zu %zu %zu %d", s->used ? (int)launch_no : s->last,
+            (unsigned long long)s->key[1], (unsigned long long)s->key[2], (unsigned long long)area,
+            (unsigned long long)img, s->len, s->align, plo, phi, s->used_lo, s->used_hi, n);
+    for (int k = 0; k < n && w < 16000; k++) w += snprintf(b + w, 16384 - w, " %llx:%llx", (unsigned long long)r[k][0], (unsigned long long)r[k][1]);
+    snprintf(b + w, 16384 - w, "\t%s\n", s->key[0] == ~0ull ? "" : s->path);
+    return b;
+}
+static char *kept[256];   /* plan lines of spans that another file was fitted into */
+static int nkept;
+static void keep_entry(const struct span *s) {
+    char *l = nkept < 256 ? span_line(s) : NULL;
+    if (l) kept[nkept++] = l;
+}
+
 /* ---- the code plan (see spans): saved as programs end, prepared at the next launch ----
  * lxl-plan 1 <launch>
  * s <last> <ino> <key2> <area> <img> <len> <align> <pool_lo> <pool_hi> <used_lo> <used_hi> <n> <off:len>... \t<path>
  *     (a span: its image area and stub pools; code regions as image area offsets; key2 = size ^ mtime << 24)
  * w \t<path>     a file that found no code memory (prepared from its program headers)
+ * n \t<path>     an ELF file written in a launch that missed something (a guess: kept 2 launches if unused)
  * j/p ...        JIT reservations and small JIT regions (jit.c) */
 static double now_s(void) {
     struct timespec t;
@@ -1868,35 +1973,13 @@ void code_plan_save(int force) {
     if (!f) { ul(); pthread_mutex_unlock(&one); return; }
     fprintf(f, "lxl-plan 1 %ld\n", launch_no);
     for (int i = 0; i < nspans; i++) {
-        struct span *s = &spans[i];
-        if (!s->used && launch_no - s->last > PLAN_KEEP) continue;
-        uint64_t a0 = (uint64_t)(uintptr_t)(s->lo + s->pool_lo), a1 = (uint64_t)(uintptr_t)pool_hi_of(s);
-        uint64_t r[40][2], area = a1 - a0, img = s->img - s->pool_lo;
-        int n = 0;
-        if (s->nxs) {   /* the file's own shape (a span it was fitted into may be much bigger) */
-            for (int k = 0; k < s->nxs; k++) { r[n][0] = s->xs[k][0]; r[n][1] = s->xs[k][1]; n++; }
-            for (int k = 0; k < s->nx; k++)
-                if (s->xoff[k] >= img) { r[n][0] = s->xoff[k] - img; r[n][1] = s->xlen[k]; n++; }
-            area = round_up(s->len, SPAN_ALIGN);
-            img = 0;
-        } else {
-            for (int k = 0; k < narenas && n < 36; k++) {
-                uint64_t lo = (uint64_t)(uintptr_t)arenas[k].rx, hi = lo + arenas[k].size;
-                if (lo < a0) lo = a0;
-                if (hi > a1) hi = a1;
-                if (lo < hi) { r[n][0] = lo - a0; r[n][1] = hi - lo; n++; }
-            }
-            for (int k = 0; k < s->nx; k++) { r[n][0] = s->xoff[k]; r[n][1] = s->xlen[k]; n++; }
-        }
-        size_t plo = s->pool_lo, phi = s->pool_hi;
-        if (s->nxs && plo != phi) plo = phi = plo > phi ? plo : phi;
-        fprintf(f, "s %d %llu %llu %llu %llu %zu %zu %zu %zu %zu %zu %d", s->used ? (int)launch_no : s->last,
-                (unsigned long long)s->key[1], (unsigned long long)s->key[2], (unsigned long long)area,
-                (unsigned long long)img, s->len, s->align, plo, phi, s->used_lo, s->used_hi, n);
-        for (int k = 0; k < n; k++) fprintf(f, " %llx:%llx", (unsigned long long)r[k][0], (unsigned long long)r[k][1]);
-        fprintf(f, "\t%s\n", s->key[0] == ~0ull ? "" : s->path);
+        char *l = span_line(&spans[i]);
+        if (l) { fputs(l, f); free(l); }
     }
+    for (int i = 0; i < nkept; i++) fputs(kept[i], f);
     for (int i = 0; i < nwanted; i++) fprintf(f, "w\t%s\n", wanted[i]);
+    guess_new();
+    for (int i = 0; i < nguessed; i++) fprintf(f, "n\t%s\n", guessed[i]);
     ul();
     jit_plan_write(f);
     if (fclose(f) == 0) rename(tmp, plan_file);
@@ -1967,6 +2050,7 @@ int code_plan_prepare(const char *path, char *msg, size_t msgsz) {
     long old = 0;
     FILE *f = fopen(path, "r");
     char (*want_l)[256] = calloc(256, sizeof *want_l);
+    char guess_l[256];
     int nw = 0;
     while (f && fgets(line, 16384, f)) {
         line[strcspn(line, "\n")] = 0;
@@ -1998,13 +2082,19 @@ int code_plan_prepare(const char *path, char *msg, size_t msgsz) {
             if (p->keyed) memcpy(p->key, kk, sizeof kk);
             else { p->key[0] = ~0ull; p->key[1] = p->key[2] = 0; p->path[0] = 0; }
             ne++;
-        } else if (line[0] == 'w' && tab && want_l && nw < 256) snprintf(want_l[nw++], 256, "%s", tab);
+        } else if ((line[0] == 'w' || line[0] == 'n') && tab && want_l && nw < 256) {
+            guess_l[nw] = line[0] == 'n';
+            snprintf(want_l[nw++], 256, "%s", tab);
+        }
         else if (line[0] == 'j' || line[0] == 'p') jit_plan_line(line, (int)(old + 1));
     }
     if (f) fclose(f);
     launch_no = old + 1;
     for (int i = 0; i < nw && ne < NSPAN; i++)   /* (one more span each, also for a file that has one) */
-        if (pent_predict(want_l[i], &e[ne]) == 0) ne++;
+        if (pent_predict(want_l[i], &e[ne]) == 0) {
+            if (guess_l[i]) e[ne].last = (int)launch_no - PLAN_KEEP + 1;   /* (a guess: dropped after 2 launches unused) */
+            ne++;
+        }
     free(want_l);
     /* spans for files never seen (new builds, a first setup, what an install brings): code memory of C bytes with
      * D bytes after it for the data, as many as missing from the plan's spans of no file */
@@ -2125,7 +2215,7 @@ int code_plan_prepare(const char *path, char *msg, size_t msgsz) {
     free(rg);
     free(e);
     free(line);
-    nwanted = 0;
+    nwanted = nguessed = 0;
     return bad ? -1 : regions + (int)jr;
 }
 

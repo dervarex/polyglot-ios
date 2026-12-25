@@ -94,6 +94,8 @@ long code_missing(void);             /* loads since then that found no prepared 
 long code_launch(void);              /* this launch's number in the plan */
 void code_fit_stats(long *fitted, long *missed);
 size_t code_image_len(int fd);   /* what ld.so maps of an ELF file at once (0: not one) */
+void code_new_file(const char *host);   /* a file renamed into place (ELF: maybe prepared next launch) */
+void code_closing(int fd);              /* a host fd being closed (written ELF files, as above) */
 void code_missed(void);   /* a JIT commit found no code memory (counted by code_missing) */
 void code_loading(const char *gpath);   /* this thread starts gpath (what it needs, should code memory be missing) */
 void jit_plan_write(FILE *f);        /* jit.c: its part of the plan */

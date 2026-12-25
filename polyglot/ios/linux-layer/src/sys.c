@@ -492,6 +492,7 @@ static long fd_close(long g) {
     pthread_mutex_unlock(&plock);
     if (h < 0) return -LE_BADF;
     forget_fd(h);
+    if (code_txm()) code_closing(h);
     close(h);
     return 0;
 }
@@ -1660,7 +1661,9 @@ static long sys_renameat(int d1, const char *p1, int d2, const char *p2) {
     char h1[8192], h2[8192];
     int e = path_host(d1, p1, h1, sizeof h1, 0); if (e) return e;
     e = path_host(d2, p2, h2, sizeof h2, 0); if (e) return e;
-    return R(rename(h1, h2));
+    if (rename(h1, h2) != 0) return lerr(errno);
+    if (code_txm()) code_new_file(h2);   /* (dpkg puts each file of a package in place like this) */
+    return 0;
 }
 
 static long sys_symlinkat(const char *target, int dirfd, const char *path) {
