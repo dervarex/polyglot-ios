@@ -103,6 +103,7 @@ void code_missed(void);   /* a JIT commit found no code memory (counted by code_
 void code_loading(const char *gpath);   /* this thread starts gpath (what it needs, should code memory be missing) */
 void jit_plan_write(FILE *f);        /* jit.c: its part of the plan */
 void jit_plan_line(const char *line, int launch);
+int jit_plan_count(uint64_t size);
 int jit_plan_prepare(long *nregions, uint64_t *bytes);
 void lxl_crash_report(int sig, uint64_t addr, uint64_t pc, uint64_t lr, uint64_t sp, const uint64_t *x, const char *how);
 void lxl_catch_thread(uint64_t host_sp);   /* Apple: this thread's faults go to lxl first (0: no longer) */

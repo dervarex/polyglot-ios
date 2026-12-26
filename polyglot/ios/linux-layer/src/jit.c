@@ -284,6 +284,12 @@ void jit_plan_write(FILE *f) {
     pthread_mutex_unlock(&lock);
 }
 
+int jit_plan_count(uint64_t size) {   /* code caches of size bytes the plan read so far reserves */
+    int n = 0;
+    for (int i = 0; i < nplan_resv; i++) n += plan_resv[i].size == size;
+    return n;
+}
+
 void jit_plan_line(const char *line, int launch) {   /* a j or p line of the plan read at launch */
     if (line[0] == 'j' && nplan_resv < NRESV) {
         int last, n, used = 0;

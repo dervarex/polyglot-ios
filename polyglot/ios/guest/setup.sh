@@ -43,6 +43,8 @@ w /etc/profile.d/00-polyglot.sh <<'SH'
 # Polyglot base settings (languages add their own polyglot-<id>.sh next to this file)
 export LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive
 case " ${NODE_OPTIONS:-} " in *" --jitless "*) ;; *) export NODE_OPTIONS="--jitless${NODE_OPTIONS:+ $NODE_OPTIONS}" ;; esac
+# (each compiler cargo runs at once needs its own copy of rustc's code memory: 2, not one per core)
+export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}
 [ -n "${PS1:-}" ] && PS1='\[\e[1;32m\]\w\[\e[0m\] \$ '
 SH
 mkdir -p /root/projects /tmp /var/tmp && chmod 1777 /tmp /var/tmp

@@ -17,7 +17,8 @@ LANGS = os.path.join(POLYGLOT, "app/src/main/assets/languages")
 GUEST = os.path.join(POLYGLOT, "ios/guest")
 IMAGE, TAG = "library/debian", "trixie-slim"
 ENV = ["HOME=/root", "USER=root", "LOGNAME=root", "SHELL=/bin/bash", "LANG=C.UTF-8", "TERM=dumb", "TMPDIR=/tmp",
-       "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "NODE_OPTIONS=--jitless"]
+       "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "NODE_OPTIONS=--jitless",
+       "CARGO_BUILD_JOBS=2"]   # (as the app: LinuxSystem.baseEnv)
 failed = []
 LOGS = None   # folder for every step's whole output (--logs)
 PLAN = None        # --plan: the code plan file
@@ -407,6 +408,8 @@ def main():
     # with --plan: steps share launches as in the app (one lxl process runs step after step until something needs
     # a relaunch); without it every step is a launch, which ages the plan ~50x faster than the app does
     ap.add_argument("--session", action="store_true")
+    # with --plan: without guest/code-hints.txt (to see what the plan learns on its own)
+    ap.add_argument("--no-hints", action="store_true")
     a = ap.parse_args()
     global PLAN, SESSION
     SESSION = a.session and a.plan
@@ -415,6 +418,8 @@ def main():
         if os.path.exists(PLAN):
             os.remove(PLAN)
         os.environ.update(LXL_PLAN=PLAN, LXL_DETACH="1", LXL_FAKE_TXM="1")
+        if not a.no_hints:   # (the app's hints: guest/code-hints.txt)
+            os.environ["LXL_PLAN_HINTS"] = os.path.join(GUEST, "code-hints.txt")
     global LOGS
     if a.logs:
         LOGS = a.logs

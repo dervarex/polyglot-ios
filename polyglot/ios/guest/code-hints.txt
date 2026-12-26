@@ -1,0 +1,23 @@
+# Code-plan hints for lxl (LXL_PLAN_HINTS; read at launch while the debugger is there). See docs/code-plan.md.
+# Each saves a relaunch the plan would otherwise need to learn it from a miss. Taken from the Mac e2e's learned
+# plan (e2e --plan --session); a hint only multiplies files the plan already has, so unused ones cost nothing.
+#
+#   copies N <guest glob>                  N spans for each matching file the plan has (several run at once)
+#   jit N <guest glob> <size> <off:len>…   once the glob matches: N code caches of size bytes, regions prepared
+
+# apt runs its helpers (http, store, gpgv/sqv) side by side, each with OpenSSL and apt's library
+copies 4 /usr/lib/aarch64-linux-gnu/libcrypto.so.3
+copies 4 /usr/lib/aarch64-linux-gnu/libapt-pkg.so.*
+
+# Rust: cargo runs up to CARGO_BUILD_JOBS (2 on iOS) compilers at once; clippy-driver and rustdoc share
+# librustc_driver and LLVM with rustc
+copies 2 /root/.rustup/toolchains/*/bin/rustc
+copies 2 /root/.rustup/toolchains/*/lib/librustc_driver-*.so
+copies 2 /root/.rustup/toolchains/*/lib/libLLVM*.so*
+
+# Java: maven's JVM and the one surefire starts for the tests run at the same time
+copies 2 /usr/lib/jvm/*/bin/java
+copies 2 /usr/lib/jvm/*/lib/server/libjvm.so
+copies 2 /usr/lib/jvm/*/lib/lib*.so
+# their code caches (HotSpot's default 240 MB, segmented), once the JIT build of libjvm is in place
+jit 2 /usr/lib/jvm/*/lib/server/polyglot-jit.sha256 251691008 0:6b0000 753c000:270000 7acc000:270000

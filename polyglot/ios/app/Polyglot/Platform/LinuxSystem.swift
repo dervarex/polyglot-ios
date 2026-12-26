@@ -62,6 +62,11 @@ final class LinuxSystem: LinuxRunner {
         guard jitMode == 1, !detached else { return }
         if extracted { try? copyGuestFiles(); try? openSession() }
         var msg = [CChar](repeating: 0, count: 256)
+        // what the plan would otherwise learn one relaunch at a time (copies of rustc, the JVM's code caches)
+        if let res = Bundle.main.resourceURL?.appendingPathComponent("guest/code-hints.txt"),
+           FileManager.default.fileExists(atPath: res.path) {
+            setenv("LXL_PLAN_HINTS", res.path, 1)
+        }
         _ = pg_plan_prepare(planURL.path, &msg, msg.count)
         planMessage = String(cString: msg)
         pg_detach()
@@ -180,6 +185,9 @@ final class LinuxSystem: LinuxRunner {
         "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "USER": "root",
         "LOGNAME": "root", "SHELL": "/bin/bash", "LANG": "C.UTF-8", "TMPDIR": "/tmp", "TERM": "dumb",
         "NODE_OPTIONS": "--jitless", "DEBIAN_FRONTEND": "noninteractive", "POLYGLOT": "ios",
+        // (each compiler cargo runs at once needs its own copy of rustc's ~200 MB of code memory and its memory:
+        // the iPad's 6 cores would mean 6; guest/setup.sh sets the same for shells)
+        "CARGO_BUILD_JOBS": "2",
     ]
 
     private static func env(_ extra: [String: String]) -> [String] {

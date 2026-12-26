@@ -25,6 +25,7 @@
 #include "linux_abi.h"
 #include <errno.h>
 #include <dirent.h>
+#include <glob.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -2167,6 +2168,62 @@ static void base_wants(const struct pent *e, int ne, char (*want_l)[256], char *
     free(seen);
 }
 
+/* Hints (LXL_PLAN_HINTS: a file the app ships): what a plan otherwise learns only from misses, one relaunch each.
+ *   copies N <glob>                      each file of the root matching it that the plan has (it ran, or it is
+ *                                        new and wanted): N spans (cargo runs rustc twice at once, rustc and
+ *                                        clippy-driver share librustc_driver, apt runs its helpers side by side)
+ *   jit N <glob> <size> <off:len>...     once a file matches: N code caches of size bytes reserved, with these
+ *                                        regions prepared (a JVM, and maven's second one for the tests)
+ * Globs are guest paths. Lines starting with # are comments. */
+static void plan_hints(const struct pent *e, int ne, char (*want_l)[256], char *guess_l, int *nw) {
+    const char *file = getenv("LXL_PLAN_HINTS");
+    FILE *f = file && *file && lxl_root[0] ? fopen(file, "r") : NULL;
+    if (!f) return;
+    char line[1024];
+    int added = 0, caches = 0;
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\n")] = 0;
+        char kind[16], pat[512];
+        int n = 0, used = 0;
+        if (line[0] == '#' || sscanf(line, "%15s %d %511s%n", kind, &n, pat, &used) != 3 || n < 1 || n > 8 || pat[0] != '/') continue;
+        char hp[4700];
+        if ((size_t)snprintf(hp, sizeof hp, "%s%s", lxl_root, pat) >= sizeof hp) continue;
+        glob_t g;
+        if (glob(hp, GLOB_NOSORT, NULL, &g) != 0) continue;
+        if (!strcmp(kind, "jit")) {
+            unsigned long long size = 0;
+            int m = 0;
+            char regs[512];
+            if (g.gl_pathc && sscanf(line + used, " %llu %n", &size, &m) == 1 && size)
+                for (int have = jit_plan_count(size); have < n; have++) {   /* (as a j line of the plan) */
+                    const char *r = line + used + m;
+                    int k = 0;
+                    for (const char *q = r; *q; q++) k += *q == ':';
+                    if (k < 1 || (size_t)snprintf(regs, sizeof regs, "j %ld %llu %d %s", launch_no, size, k, r) >= sizeof regs) break;
+                    jit_plan_line(regs, (int)launch_no);
+                    caches++;
+                }
+        } else if (!strcmp(kind, "copies")) {
+            for (size_t i = 0; i < g.gl_pathc && *nw < 512; i++) {
+                char gp[256];
+                uint64_t k[3], k2[3];
+                path_guest_of_host(g.gl_pathv[i], gp, sizeof gp);
+                if (!path_key(gp, k)) continue;
+                int have = 0;
+                for (int j = 0; j < ne; j++) have += e[j].keyed && !memcmp(e[j].key, k, sizeof k);
+                for (int j = 0; j < *nw; j++) have += path_key(want_l[j], k2) && !memcmp(k2, k, sizeof k);
+                for (; have && have < n && *nw < 512; have++, added++) {   /* (as guesses: gone after 2 launches unused) */
+                    guess_l[*nw] = 1;
+                    snprintf(want_l[(*nw)++], 256, "%s", gp);
+                }
+            }
+        }
+        globfree(&g);
+    }
+    fclose(f);
+    if (added || caches) lxl_log("plan hints: %d more spans, %d code caches", added, caches);
+}
+
 static int by_start(const void *a, const void *b) {
     const uint64_t *x = a, *y = b;
     return x[0] < y[0] ? -1 : x[0] > y[0];
@@ -2235,6 +2292,7 @@ int code_plan_prepare(const char *path, char *msg, size_t msgsz) {
     int nkeyed = 0;
     for (int i = 0; i < ne; i++) nkeyed += e[i].keyed;
     if (nkeyed < 40 && want_l) base_wants(e, ne, want_l, guess_l, &nw);
+    if (want_l) plan_hints(e, ne, want_l, guess_l, &nw);
     for (int i = 0; i < nw && ne < NSPAN; i++)   /* (one more span each, also for a file that has one) */
         if (pent_predict(want_l[i], &e[ne]) == 0) {
             if (guess_l[i]) e[ne].last = (int)launch_no - PLAN_KEEP + 1;   /* (a guess: dropped after 2 launches unused) */
