@@ -88,6 +88,9 @@ anyway.
 Kept code regions stay resident (≈ 350 MB after rustc). If the app is killed for memory, that is the first
 place to look (the LxlTest app reports `phys_footprint` after its steps).
 
+While Debian is set up or a language installs, the screen does not lock by itself (`isIdleTimerDisabled`): a
+locked iPad suspends the app, and with it every download. Switching to another app still suspends it.
+
 ## What the user sees
 
 | Screen | Notes |

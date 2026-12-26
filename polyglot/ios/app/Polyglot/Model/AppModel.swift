@@ -14,7 +14,7 @@ final class AppModel {
         case failed(String)
     }
 
-    var phase: Phase = .starting
+    var phase: Phase = .starting { didSet { keepAwake() } }
     let demo: Bool
     let linux: LinuxSystem?
     let runner: LinuxRunner
@@ -25,7 +25,13 @@ final class AppModel {
     var installed: [String: Bool] = [:]
     var lspInstalled: [String: Bool] = [:]
     var versions: [String: String] = [:]
-    var installing: Set<String> = []
+    /// (while something installs the screen stays on: a locked iPad suspends the app, and with it the downloads)
+    var installing: Set<String> = [] { didSet { keepAwake() } }
+    private func keepAwake() {
+        var settingUp = false
+        if case .installing = phase { settingUp = true }
+        UIApplication.shared.isIdleTimerDisabled = settingUp || !installing.isEmpty
+    }
     var installLog: [String: String] = [:]
     var projects: [Project] = []
     var workspace: Workspace?
