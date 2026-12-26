@@ -27,10 +27,12 @@ final class AppModel {
     var versions: [String: String] = [:]
     /// (while something installs the screen stays on: a locked iPad suspends the app, and with it the downloads)
     var installing: Set<String> = [] { didSet { keepAwake() } }
-    private func keepAwake() {
+    /// Settings → Self-Test (it goes on by itself after a relaunch)
+    private(set) var selfTest: SelfTestRunner!
+    func keepAwake() {
         var settingUp = false
         if case .installing = phase { settingUp = true }
-        UIApplication.shared.isIdleTimerDisabled = settingUp || !installing.isEmpty
+        UIApplication.shared.isIdleTimerDisabled = settingUp || !installing.isEmpty || selfTest?.running == true
     }
     var installLog: [String: String] = [:]
     var projects: [Project] = []
@@ -38,6 +40,7 @@ final class AppModel {
     var showNewProject = false
     var showLanguages = false
     var showSettings = false
+    var showSelfTest = false        // (demo screenshots; otherwise reached through Settings)
     var showGoToLine = false
     var message: String?            // an alert
     var lxlLog: [String] = []
@@ -69,6 +72,7 @@ final class AppModel {
         toolchains = Toolchains(linux: runner, languages: languages, optDir: opt,
                                 libSh: resources.appendingPathComponent("languages/lib.sh"),
                                 iosLibSh: resources.appendingPathComponent("guest/ios-lib.sh"))
+        selfTest = SelfTestRunner(app: self)
         AppModel.current = self
     }
 
@@ -105,7 +109,7 @@ final class AppModel {
         guard case .starting = phase else { return }
         // (off the main thread: from an empty plan the debugger prepares a few hundred regions, ~2-3 s)
         await Task.detached(priority: .userInitiated) { linux.prepareCodeMemory() }.value
-        if linux.extracted {   // (set up, or unpacked and setting up was stopped by a relaunch: it goes on)
+        if linux.extracted || selfTestArgument != nil {   // (set up, or unpacked and setting up was stopped by a relaunch: it goes on)
             await setUpDebian()
         } else {
             phase = .needsDebian
@@ -187,10 +191,19 @@ final class AppModel {
             }
             phase = .ready
             await refreshStatus()
-            resumePending()
+            if selfTest.unfinished { selfTest.resume() }   // (its installs are its own steps)
+            else if let ids = selfTestArgument, selfTest.state == nil { selfTest.start(ids) }
+            else { resumePending() }
         } catch {
             phase = .failed(error.localizedDescription)
         }
+    }
+
+    /// -selftest rust,java (a launch argument: CI in the simulator): set up Debian and start the self-test
+    var selfTestArgument: [String]? {
+        let a = ProcessInfo.processInfo.arguments
+        guard let i = a.firstIndex(of: SelfTestRunner.launchArgument), i + 1 < a.count else { return nil }
+        return a[i + 1].split(separator: ",").map(String.init)
     }
 
     func refreshStatus() async {
@@ -206,6 +219,21 @@ final class AppModel {
 
     func install(_ id: String) {
         guard !installing.contains(id) else { return }
+        Task {
+            let res = await installNow(id)
+            let name = languages[id]?.name ?? id
+            if res.short {
+                message = "\(name) needs code memory that this launch did not prepare. Close Polyglot and open it again through StikDebug: the install finishes then."
+            } else if !res.ok {
+                message = "Installing \(name) failed. The log is on the language's page."
+            }
+        }
+    }
+
+    /// Installs `id` (and what it needs) and waits for it: the Languages page and the self-test. `short`: a program of
+    /// the install found no code memory; it runs again after the relaunch (apt then has nothing to do; Java, which
+    /// falls back to its interpreter then, gets its JIT back). `also` gets the output too (from any thread).
+    func installNow(_ id: String, timeout: TimeInterval? = nil, also: ((String) -> Void)? = nil) async -> (ok: Bool, short: Bool, timedOut: Bool) {
         installing.insert(id)
         installLog[id] = ""
         if !pending.contains(id) { pending.append(id) }
@@ -217,26 +245,16 @@ final class AppModel {
         }
         let missingBefore = linux?.missingCode ?? 0
         let again = Set(relaunchSteps)
-        Task {
-            let res = await toolchains.install(id, again: again) { text in batch.add(text) }
-            let ok = res.ok
-            relaunchSteps = relaunchSteps.filter { !res.done.contains($0) } + res.relaunch.filter { !relaunchSteps.contains($0) }
-            batch.flushNow()
-            installing.remove(id)
-            versions[id] = nil
-            await refreshStatus()
-            let name = languages[id]?.name ?? id
-            // A program of the install found no code memory: it runs again after the relaunch (apt then has nothing
-            // to do; Java, which falls back to its interpreter then, gets its JIT back).
-            let short = (linux?.missingCode ?? 0) > missingBefore
-            if !short { pending.removeAll { $0 == id } }
-            if short {
-                message = "\(name) needs code memory that this launch did not prepare. Close Polyglot and open it again through StikDebug: the install finishes then."
-            } else if !ok {
-                message = "Installing \(name) failed. The log is on the language's page."
-            }
-            workspace?.toolchainInstalled()
-        }
+        let res = await toolchains.install(id, again: again, timeout: timeout) { text in batch.add(text); also?(text) }
+        relaunchSteps = relaunchSteps.filter { !res.done.contains($0) } + res.relaunch.filter { !relaunchSteps.contains($0) }
+        batch.flushNow()
+        installing.remove(id)
+        versions[id] = nil
+        await refreshStatus()
+        let short = (linux?.missingCode ?? 0) > missingBefore
+        if !short { pending.removeAll { $0 == id } }
+        workspace?.toolchainInstalled()
+        return (res.ok, short, res.timedOut)
     }
 
     func uninstall(_ id: String) {

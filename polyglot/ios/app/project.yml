@@ -48,6 +48,7 @@ targets:
         PRODUCT_NAME: Polyglot
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
+        POLYGLOT_COMMIT: dev   # (ci.sh: the private repository's commit, in Info.plist as PolyglotCommit)
         TARGETED_DEVICE_FAMILY: "2"
         SWIFT_VERSION: "5.0"
         SWIFT_OBJC_BRIDGING_HEADER: Polyglot/Platform/Bridge.h

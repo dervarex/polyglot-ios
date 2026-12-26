@@ -382,6 +382,12 @@ struct SettingsSheet: View {
                         LabeledContent("Mode", value: "demo (no Linux)")
                     }
                     NavigationLink("lxl log (\(app.lxlLog.count) lines)") { LogView() }
+                    if app.linux != nil {
+                        NavigationLink { SelfTestView() } label: {
+                            LabeledContent("Self-Test", value: app.selfTest.running ? "running" : (app.selfTest.unfinished ? "goes on after a relaunch"
+                                : (app.selfTest.state?.finished != nil ? "finished" : "")))
+                        }
+                    }
                     NavigationLink("lxl log of the launch before") { PreviousLogView() }
                 }
                 Section {

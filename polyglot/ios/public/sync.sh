@@ -9,6 +9,7 @@
 #     --txm: the e2e run with code memory as on the iPad (LXL_FAKE_TXM=1)
 #     --plan: also as the app since 2026-12-25: each lxl run prepares the code plan, then lets the debugger go
 #     --session: --plan with steps sharing launches as in the app (one lxl process runs step after step)
+#     --selftest rust,java: the app run also runs Settings → Self-Test for these languages in the simulator
 #   SESSION_URL=<claude session link> adds a Claude-Session trailer to the commit
 # Docs: polyglot/ios/docs/build.md#mac-runs-through-the-public-mirror
 set -euo pipefail
@@ -21,6 +22,7 @@ while [ $# -gt 0 ]; do
     --txm) TXM=1; shift ;;
     --plan) PLAN=1; TXM=1; shift ;;
     --session) PLAN=session; TXM=1; shift ;;
+    --selftest) SELFTEST=$2; shift 2 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -71,7 +73,9 @@ for w in ${RUN//,/ }; do
     jvm) f=polyglot-jvm.yml ;;
     *) echo "unknown workflow $w (lxl, app, e2e, jvm)" >&2; exit 2 ;;
   esac
-  if [ "$w" = e2e ]; then
+  if [ "$w" = app ] && [ -n "${SELFTEST:-}" ]; then
+    gh api -X POST "repos/dervarex/polyglot-ios/actions/workflows/$f/dispatches" -f ref=main -f "inputs[selftest]=$SELFTEST"
+  elif [ "$w" = e2e ]; then
     gh api -X POST "repos/dervarex/polyglot-ios/actions/workflows/$f/dispatches" -f ref=main -f "inputs[only]=${ONLY:-}" -f "inputs[txm]=${TXM:-}" -f "inputs[plan]=${PLAN:-}"
   else
     gh api -X POST "repos/dervarex/polyglot-ios/actions/workflows/$f/dispatches" -f ref=main

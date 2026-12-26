@@ -232,14 +232,18 @@ final class LinuxSystem: LinuxRunner {
 
     func exec(_ script: String, cwd: String = "/root", env: [String: String] = [:], login: Bool, timeout: TimeInterval?,
               onOutput: ((String) -> Void)?) async -> ExecResult {
-        await withCheckedContinuation { c in
-            DispatchQueue.global(qos: .userInitiated).async {
-                c.resume(returning: self.execSync(script, cwd: cwd, env: env, login: login, timeout: timeout, onOutput: onOutput))
+        // (a cancelled task stops the program, as a timeout does: the self-test's Stop)
+        let stop = StopFlag()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { c in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    c.resume(returning: self.execSync(script, cwd: cwd, env: env, login: login, timeout: timeout, stop: stop, onOutput: onOutput))
+                }
             }
-        }
+        } onCancel: { stop.set() }
     }
 
-    private func execSync(_ script: String, cwd: String, env: [String: String], login: Bool, timeout: TimeInterval?,
+    private func execSync(_ script: String, cwd: String, env: [String: String], login: Bool, timeout: TimeInterval?, stop: StopFlag,
                           onOutput: ((String) -> Void)?) -> ExecResult {
         var p: [Int32] = [0, 0]
         guard pipe(&p) == 0 else { return ExecResult(code: -1, output: "pipe: \(String(cString: strerror(errno)))") }
@@ -265,6 +269,7 @@ final class LinuxSystem: LinuxRunner {
             if ended { break }
             if pg_wait(pid, 0, &code) == 0 { ended = true; continue }
             if let deadline, !timedOut, Date() > deadline { timedOut = true; killedAt = Date(); pg_dump(); pg_signal(pid, 9) }
+            if killedAt == nil, stop.isSet { killedAt = Date(); pg_signal(pid, 9) }
             if let killedAt, Date().timeIntervalSince(killedAt) > 20 {   // killed, but it does not end: give up on it
                 pg_dump()
                 all.append(Data("\n(the program did not end when it was stopped; see the lxl log)".utf8))
@@ -354,6 +359,14 @@ final class OutputReader {
         pending = Data(pending.suffix(from: pending.startIndex + cut))
         return s.isEmpty ? nil : s
     }
+}
+
+/// Set from any thread (a task's cancellation), read by exec's loop.
+final class StopFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var on = false
+    func set() { lock.lock(); on = true; lock.unlock() }
+    var isSet: Bool { lock.lock(); defer { lock.unlock() }; return on }
 }
 
 final class LinuxProcess {

@@ -4,12 +4,17 @@ on:
   # macOS minutes count 10x and the account's included usage ran out on 2026-12-25 because every push started
   # these: run them by hand only (gh api -X POST .../actions/workflows/polyglot-ios-app.yml/dispatches -f ref=<branch>)
   workflow_dispatch:
+    inputs:
+      selftest:
+        description: "languages for Settings → Self-Test in the simulator after the screenshots (e.g. rust,java; empty: none)"
+        required: false
+        default: ""
 permissions:
   contents: read
 jobs:
   app:
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,8 +29,10 @@ jobs:
             polyglot/ios/app/build/lxl-iphonesimulator/capstone
             polyglot/ios/app/build/venv
           key: polyglot-ios-app-${{ hashFiles('polyglot/ios/app/project.yml', 'polyglot/ios/linux-layer/ci/capstone.sh') }}
-      - name: Build IPA, take screenshots
+      - name: Build IPA, take screenshots (and run the self-test)
         run: polyglot/ios/app/ci.sh
+        env:
+          SELFTEST: ${{ inputs.selftest }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

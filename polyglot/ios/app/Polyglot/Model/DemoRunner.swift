@@ -97,6 +97,7 @@ final class DemoRunner: LinuxRunner {
         case "languages": app.showLanguages = true
         case "new": app.showNewProject = true
         case "settings": app.showSettings = true
+        case "selftest": app.selfTest.demo(); app.showSelfTest = true
         case "git": app.workspace?.showGit = true
         default: break
         }

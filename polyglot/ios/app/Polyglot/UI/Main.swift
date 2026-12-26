@@ -19,6 +19,7 @@ struct MainView: View {
         .sheet(isPresented: $app.showNewProject) { NewProjectSheet() }
         .sheet(isPresented: $app.showLanguages) { LanguagesSheet() }
         .sheet(isPresented: $app.showSettings) { SettingsSheet() }
+        .sheet(isPresented: $app.showSelfTest) { NavigationStack { SelfTestView() } }
         .overlay(alignment: .top) { if app.needsRelaunch { RelaunchBanner().padding(.top, 8) } }
     }
 }
@@ -34,7 +35,8 @@ struct RelaunchBanner: View {
                 Image(systemName: "arrow.clockwise.circle.fill").font(.title2).foregroundStyle(.orange)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Relaunch Polyglot through StikDebug").font(.headline)
-                    Text(RelaunchBanner.why + (app.pendingNames.isEmpty ? "" : " \(app.pendingNames) goes on installing then."))
+                    Text(RelaunchBanner.why + (app.pendingNames.isEmpty ? "" : " \(app.pendingNames) goes on installing then.")
+                         + (app.selfTest?.unfinished == true ? " The self-test goes on then." : ""))
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Button { hidden = true } label: { Image(systemName: "xmark") }.buttonStyle(.glass).accessibilityLabel("Hide")

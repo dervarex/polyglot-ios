@@ -91,6 +91,10 @@ place to look (the LxlTest app reports `phys_footprint` after its steps).
 While Debian is set up or a language installs, the screen does not lock by itself (`isIdleTimerDisabled`): a
 locked iPad suspends the app, and with it every download. Switching to another app still suspends it.
 
+To test everything on the iPad at once, use Settings → Self-Test ([testing.md](testing.md#the-self-test-settings--self-test)):
+it installs the chosen languages, builds, runs and tests a project of each, goes on by itself after each
+relaunch, and writes one report to share.
+
 ## What the user sees
 
 | Screen | Notes |

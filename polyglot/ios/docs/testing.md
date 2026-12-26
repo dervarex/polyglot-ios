@@ -10,6 +10,8 @@ passes:
 | A single Debian program | local, qemu | seconds to minutes | "does X start at all" (`clang --version`) |
 | `polyglot-ios-e2e` | GitHub macos-26 | 10–60 min | every language installed and its templates built/run/tested, on real arm64 |
 | `polyglot-ios-app` | GitHub macos-26 | ~15 min | the app compiles; screenshots in the simulator (demo mode) |
+| `polyglot-ios-app` with `--selftest rust,java` | GitHub macos-26 | +20–60 min | the app's own install/project/run code with real Debian in the simulator (Settings → Self-Test) |
+| Settings → Self-Test on the iPad | the owner's iPad | 30 min + | everything above with TXM code memory and relaunches; the owner shares one report |
 | LxlTest / Polyglot on the iPad | the owner's iPad | — | TXM code memory, real-device timing and memory |
 
 Lessons from earlier rounds (the cargo work took 4–5 hours, mostly waiting):
@@ -135,6 +137,40 @@ Mac run (51758688354) passed setup.
 saves PNGs to `out/shots/` (artifact `polyglot-ios-app-out`). Screens: `run`, `terminal`, `problems`,
 `languages`, `new`, `git`, `settings`. Demo mode does not run lxl. To test lxl in the simulator, launch
 without `-demo` (lxl uses mprotect mode there). That has not been tried yet.
+
+## The self-test (Settings → Self-Test)
+
+The app's own end-to-end test, for the iPad, where nothing can be run from outside (`Model/SelfTestRunner.swift`,
+`UI/SelfTestView.swift`). The owner picks languages and taps Start; the runner does what `e2e/e2e.py` does, with
+the app's code (installs through `AppModel.installNow`, projects through `Projects.create` into `/root/selftest`,
+not the project list, actions through `Projects.command`/`script`):
+
+| Step | Passes when |
+|---|---|
+| `install <id>` | for the language and everything it needs; the install script and check pass (45 min limit) |
+| `version <id>` | the spec's version command exits 0 (its first line is shown) |
+| `java stress` | 8 rounds of 2 `java -version` at once: 16 of 16 started |
+| `<id>/<template> build/run/test/check` | exit 0; a run also prints the template's `expect` (20 min limit) |
+| `<id> error on line N` | the spec's `selftest.errorFile` fails and names line N |
+| `<id> language server answers` | `initialize` is answered (180 s) |
+| `rust: build with a crate` | `cargo add itoa@1` and the cargo template's build pass |
+
+- **Relaunches.** A step after which lxl counted code memory as missing (`missingCode` grew) stops the test with
+  a `relaunch` result and the usual banner. After the relaunch through StikDebug, `AppModel.setUpDebian` calls
+  `resume()` instead of `resumePending()`, and the same step runs again. A step that was running when the app
+  ended (closed, or a crash) also runs again. Each step starts at most 3 times.
+- **State** is `Documents/selftest.json` (languages, next step, tries, results, one line per launch with what was
+  prepared and the memory). The **report** `Documents/selftest-report.txt` is rewritten after every step: device
+  and commit (`PolyglotCommit` in Info.plist, set by `ci.sh`), launches, `RESULT ok/FAIL/rel` lines like the
+  e2e's, relaunches, and for each failure the last 80 lines of its output and the last 200 lines of `lxl.log`.
+  A step that hits its time limit is stopped after `pg_dump`, so the log ends with where every thread was.
+- Stop kills the running program (exec stops it when its task is cancelled) and keeps the results.
+- In the simulator (`app/ci.sh` with `SELFTEST=rust,java`, or `public/sync.sh --run app --selftest rust,java`)
+  the real app is launched with `-selftest rust,java`. It sets up Debian and starts the test by itself, is
+  closed and opened again after the 4th result (it must go on with the step it was in), and the report and lxl
+  logs end up in the `polyglot-ios-app-out` artifact (`selftest-*`). The simulator has no code plan, so
+  relaunches for code memory are only tested on the iPad.
+- `-demo -screen selftest` shows the page with made-up results (screenshot `selftest-light.png`).
 
 ## LxlTest (kept for experiments)
 

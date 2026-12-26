@@ -72,13 +72,16 @@ final class Toolchains {
         var relaunch: [String] = []
         /// languages whose steps ran through without that
         var done: [String] = []
+        /// an install script ran longer than `timeout` and was stopped
+        var timedOut = false
     }
 
     /// Installs `id` and what it needs that is missing, and runs the steps of those in `again` (stopped by a
     /// relaunch last time) once more. ok when it checks as installed afterwards.
     /// A check that fails only because code memory was missing does not stop the rest: the install's new programs
     /// are prepared at the next launch all together (build tools and Rust: one relaunch, not two).
-    func install(_ id: String, force: Bool = false, again: Set<String> = [], onOutput: @escaping (String) -> Void) async -> InstallResult {
+    func install(_ id: String, force: Bool = false, again: Set<String> = [], timeout: TimeInterval? = nil,
+                 onOutput: @escaping (String) -> Void) async -> InstallResult {
         await installLock.run(waiting: { onOutput("==> Waiting for the other install to finish\n") }) {
             var state = await status()
             var res = InstallResult()
@@ -88,8 +91,9 @@ final class Toolchains {
                 guard l.spec.isSupported else { onOutput("==> \(l.name) is not available on iPad\n"); return res }
                 onOutput("==> Installing \(l.name)\n")
                 do { try sync(l) } catch { onOutput("==> \(l.name): \(error.localizedDescription)\n"); return res }
-                let r = await linux.exec(script(l, l.spec.installScript), cwd: "\(Paths.guestLanguages)/\(l.id)", env: [:], timeout: nil, onOutput: onOutput)
+                let r = await linux.exec(script(l, l.spec.installScript), cwd: "\(Paths.guestLanguages)/\(l.id)", env: [:], timeout: timeout, onOutput: onOutput)
                 if !r.ok {
+                    res.timedOut = r.timedOut
                     if r.code == -1, !r.output.isEmpty, r.output.count < 300 { onOutput(r.output + "\n") }   // (did not start)
                     onOutput("==> \(l.name): install script failed (exit \(r.code)\(r.code == 133 ? ": a program got SIGTRAP, see Settings → lxl log" : ""))\n")
                     if linux.missingCode > before { res.relaunch.append(l.id) }
