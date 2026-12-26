@@ -385,9 +385,7 @@ final class Workspace {
         let env = ["PROJECT": guestDir, "NAME": project.name], dir = guestDir, command = spec.command
         lspStarting = true
         DispatchQueue.global(qos: .utility).async {   // (not on the main thread: see start)
-            let proc = linux.process(command, cwd: dir, env: env, onError: { line in
-                Task { @MainActor in AppModel.current?.appendLog("lsp: " + line) }
-            })
+            let proc = linux.process(command, cwd: dir, env: env, onError: { line in lxlLogLines.add("lsp: " + line) })
             DispatchQueue.main.async { MainActor.assumeIsolated { self.lspStarted(proc, spec: spec) } }
         }
     }
@@ -399,9 +397,7 @@ final class Workspace {
         if closed || lsp != nil { proc?.stop(); return }
         guard let proc else { lspState = "did not start"; return }
         lspProcess = proc
-        let client = LspClient(input: proc.stdout, output: proc.stdin, settings: spec.settings) { line in
-            Task { @MainActor in AppModel.current?.appendLog("lsp: " + line) }
-        }
+        let client = LspClient(input: proc.stdout, output: proc.stdin, settings: spec.settings) { line in lxlLogLines.add("lsp: " + line) }
         client.onDiagnostics = { [weak self] path, problems in
             Task { @MainActor in self?.diagnostics(path, problems) }
         }

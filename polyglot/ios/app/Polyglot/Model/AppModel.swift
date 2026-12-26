@@ -35,6 +35,7 @@ final class AppModel {
     var showGoToLine = false
     var message: String?            // an alert
     var lxlLog: [String] = []
+    var lxlLogFile: URL?             // Documents/lxl.log: the same lines, for sharing (joining 2000 lines at every redraw was slow)
     var needsRelaunch = false        // a program found no code memory: the next launch through StikDebug prepares it
     var settings = EditorSettings.load()
 
@@ -85,11 +86,13 @@ final class AppModel {
         try? fm.removeItem(at: prevURL)
         try? fm.moveItem(at: logURL, to: prevURL)
         pg_set_log_file(logURL.path)
+        lxlLogFile = logURL
         setenv("LXL_LOG_EXEC", "1", 1)   // every program started and every request to the debugger, into the log
+        // (lxl logs every program started: hundreds a second while dpkg works. One main-thread update per line, each
+        // redrawing what shows the log, kept the main thread busy and the screen stuck during installs: batched)
         pg_set_log_handler { line in
             guard let line else { return }
-            let s = String(cString: line)
-            Task { @MainActor in AppModel.current?.appendLog(s) }
+            lxlLogLines.add(String(cString: line))
         }
         checkJit()
         guard case .starting = phase else { return }
@@ -102,9 +105,14 @@ final class AppModel {
         }
     }
 
-    func appendLog(_ s: String) {
-        lxlLog.append(s)
-        if lxlLog.count > 2000 { lxlLog.removeFirst(lxlLog.count - 2000) }
+    func appendLog(_ s: String) { appendLines([s]) }
+
+    func appendLines(_ lines: [String]) {
+        guard !lines.isEmpty else { return }
+        var log = lxlLog
+        log.append(contentsOf: lines)
+        if log.count > 2000 { log.removeFirst(log.count - 2000) }
+        lxlLog = log
         if !needsRelaunch, let linux, linux.missingCode > 0 {
             needsRelaunch = true
             linux.savePlan()   // (written now, in case Polyglot is ended rather than sent to the background)
@@ -294,6 +302,38 @@ struct EditorSettings: Codable, Equatable {
 }
 
 /// Output from a background thread, handed to the main thread in pieces at most ~3 times a second.
+/// lxl's log lines (from its threads), handed to the main thread a few times a second
+let lxlLogLines = LineBatch { lines in AppModel.current?.appendLines(lines) }
+
+/// Lines from any thread, delivered on the main thread at most ~4 times a second (the newest 4000 if they pile up)
+final class LineBatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: [String] = []
+    private var scheduled = false
+    private let deliver: @MainActor ([String]) -> Void
+
+    init(_ deliver: @escaping @MainActor ([String]) -> Void) { self.deliver = deliver }
+
+    func add(_ line: String) {
+        lock.lock()
+        pending.append(line)
+        if pending.count > 8000 { pending.removeFirst(pending.count - 4000) }
+        let schedule = !scheduled
+        scheduled = true
+        lock.unlock()
+        if schedule { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { MainActor.assumeIsolated { self.flushNow() } } }
+    }
+
+    @MainActor func flushNow() {
+        lock.lock()
+        let lines = pending
+        pending = []
+        scheduled = false
+        lock.unlock()
+        deliver(lines)
+    }
+}
+
 final class OutputBatch: @unchecked Sendable {
     private let lock = NSLock()
     private var pending = ""

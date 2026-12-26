@@ -140,7 +140,7 @@ struct SetupView: View {
                 if !app.lxlLog.isEmpty {   // (where it is, if a step hangs; also in Files: Polyglot → lxl.log)
                     Text(app.lxlLog.suffix(6).joined(separator: "\n")).font(.caption2.monospaced()).foregroundStyle(.secondary)
                         .lineLimit(6).frame(maxWidth: .infinity, alignment: .leading)
-                    ShareLink(item: app.lxlLog.joined(separator: "\n")) { Label("Share Log", systemImage: "square.and.arrow.up") }
+                    LogShareLink()
                         .buttonStyle(.glass)
                 }
             }
@@ -152,7 +152,7 @@ struct SetupView: View {
                     ScrollView { Text(msg).font(.system(.caption, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                         .frame(maxHeight: 160)
                 }
-                ShareLink(item: app.lxlLog.joined(separator: "\n")) { Label("Share Log", systemImage: "square.and.arrow.up") }.buttonStyle(.glass)
+                LogShareLink().buttonStyle(.glass)
             }
         case .failed(let msg):
             card {
@@ -161,7 +161,7 @@ struct SetupView: View {
                     .frame(maxHeight: 220)
                 HStack {
                     Button("Try Again") { Task { await app.setUpDebian() } }.buttonStyle(.glassProminent)
-                    ShareLink(item: app.lxlLog.joined(separator: "\n")) { Label("Share Log", systemImage: "square.and.arrow.up") }.buttonStyle(.glass)
+                    LogShareLink().buttonStyle(.glass)
                 }
             }
         case .ready:

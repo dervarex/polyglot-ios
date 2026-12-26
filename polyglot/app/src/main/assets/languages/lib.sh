@@ -13,13 +13,9 @@ apt_install() {
     > /etc/apt/preferences.d/polyglot-no-systemd
   # wait for another apt/dpkg (a second install, apt in the terminal) instead of failing on its lock
   [ -f /etc/apt/apt.conf.d/90polyglot-lock ] || echo 'DPkg::Lock::Timeout "900";' > /etc/apt/apt.conf.d/90polyglot-lock
-  # (the lists' own times are the server's, often weeks old: a stamp of ours says when they were last updated)
-  local fresh=1
-  if [ -z "$(find /var/lib/apt/lists -maxdepth 1 -name '*Packages*' 2>/dev/null | head -1)" ] ||
-     [ -z "$(find /var/lib/apt/lists -maxdepth 1 -name .polyglot-updated -mmin -1440 2>/dev/null)" ]; then
-    apt_update
-    fresh=0
-  fi
+  apt_lists
+  local fresh=0
+  [ "$POLYGLOT_APT_LISTS" = fresh ] && fresh=1
   # finish an install that was cut off (the app closed, a program that needed a relaunch): configure what was
   # unpacked, and fetch what that needs and was not unpacked yet. (dpkg --configure alone fails on the missing
   # ones, and stopping there left every later install failing the same way.)
@@ -36,9 +32,24 @@ apt_install() {
   # anew and try once more
   if [ "$fresh" = 1 ] && grep -qE "404 +Not Found|Unable to fetch some archives|Unable to locate package|has no installation candidate" "$log"; then
     apt_update clean
+    POLYGLOT_APT_LISTS=updated
     apt-get install -y --no-install-recommends "$@"
   else
     return "$rc"
+  fi
+}
+
+# apt_lists: makes sure the package lists are complete and from the last day (once per script). The lists' own
+# times are the server's, often weeks old: a stamp of ours, touched only after an update that worked, says when
+# they were last updated; an update that was cut off leaves no stamp (and maybe only some lists), so it runs again.
+apt_lists() {
+  [ -n "${POLYGLOT_APT_LISTS:-}" ] && return 0
+  if [ -z "$(find /var/lib/apt/lists -maxdepth 1 -name '*Packages*' 2>/dev/null | head -1)" ] ||
+     [ -z "$(find /var/lib/apt/lists -maxdepth 1 -name .polyglot-updated -mmin -1440 2>/dev/null)" ]; then
+    apt_update
+    POLYGLOT_APT_LISTS=updated
+  else
+    POLYGLOT_APT_LISTS=fresh
   fi
 }
 

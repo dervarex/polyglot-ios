@@ -68,6 +68,14 @@ With `E2E_TIME_FACTOR=10` a hanging install waits up to 4 hours for lxl's thread
 
 ## Install / apt / dpkg
 
+**An install ends at once with exit 100 and prints nothing** (found with `e2e --session`, 2026-12-26)
+An earlier `apt-get update` was cut off (a method that needed a relaunch), leaving some package lists but not
+all. `ios-lib.sh`'s `apt_install` wrapper took "any list there" as ready, skipped the update and ran
+`apt-get -s install` to see whether Python comes along; that failed on the missing lists, and under
+`set -euo pipefail` (with its errors sent to /dev/null) the whole script ended. Now both use `apt_lists` from
+`lib.sh` (lists complete and from the last day: our stamp, touched only after an update that worked), and the
+simulated install may fail without ending the script.
+
 **`dpkg: dependency problems prevent configuration of …`**, `Package … is not installed`, at the start of an install
 (iPad, 2026-12-26)
 An earlier install was cut off (a program that needed a relaunch, the app closed) after dpkg had unpacked some
@@ -128,6 +136,12 @@ SIGINT to the foreground program. For a shell without job control that is the wh
 A second ^C within 3 s sends SIGKILL.
 
 ## The app
+
+**The screen hangs during an install or while Debian is set up** (iPad, until 2026-12-26)
+With `LXL_LOG_EXEC=1` lxl logs every program started (hundreds a second while dpkg works). Each line went to the
+main thread on its own, and the setup screen built its Share button's text by joining the whole log (2000 lines)
+at every redraw. Now the lines come in batches a few times a second (`LineBatch`, `lxlLogLines`) and Share
+shares `Documents/lxl.log`. (Whether that was all of the hang is not confirmed on the iPad yet.)
 
 **"JIT is needed"** → No debugger attached. Launch through StikDebug with `universal.js` ([device.md](device.md)).
 **"Polyglot ended while asking the debugger for code memory last time"** → The probe's `brk #0xf00d` killed the

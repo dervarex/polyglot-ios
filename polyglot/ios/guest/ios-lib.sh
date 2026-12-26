@@ -7,8 +7,8 @@
 python_launcher() {
   local v=${1:-}
   if [ -z "$v" ]; then
-    [ -n "$(find /var/lib/apt/lists -maxdepth 1 -name '*Packages*' 2>/dev/null | head -1)" ] || apt-get update
-    v=$(apt-cache depends python3 2>/dev/null | grep -o 'python3\.[0-9]*' | head -1 | sed 's/^python//')
+    apt_lists
+    v=$({ apt-cache depends python3 2>/dev/null || true; } | grep -o 'python3\.[0-9]*' | head -1 | sed 's/^python//')
     [ -n "$v" ] || { echo "python_launcher: cannot tell the Python version" >&2; return 1; }
   fi
   POLYGLOT_PY_READY=1 apt_install "libpython$v"
@@ -23,9 +23,11 @@ python_launcher() {
 eval "_polyglot_apt_install() $(declare -f apt_install | sed 1d)"
 apt_install() {
   if [ -z "${POLYGLOT_PY_READY:-}" ]; then
-    [ -n "$(find /var/lib/apt/lists -maxdepth 1 -name '*Packages*' 2>/dev/null | head -1)" ] || apt-get update
+    # (the lists as lib.sh wants them: "any list there" let an update that was cut off leave some, and the
+    # simulated install below then failed; under pipefail that ended the install script without a word)
+    apt_lists
     local v
-    v=$(apt-get -s install --no-install-recommends "$@" 2>/dev/null | sed -n 's/^Inst python\(3\.[0-9]*\)-minimal .*/\1/p' | head -1)
+    v=$({ apt-get -s install --no-install-recommends "$@" 2>/dev/null || true; } | sed -n 's/^Inst python\(3\.[0-9]*\)-minimal .*/\1/p' | head -1)
     if [ -n "$v" ] && ! dpkg-divert --list "/usr/bin/python$v" | grep -q distrib; then
       echo "==> $* brings Python $v: its launcher first"
       POLYGLOT_PY_READY=1 python_launcher "$v"

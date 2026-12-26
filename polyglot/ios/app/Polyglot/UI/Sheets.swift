@@ -409,7 +409,19 @@ struct LogView: View {
                 .frame(maxWidth: .infinity, alignment: .leading).padding()
         }
         .navigationTitle("lxl log")
-        .toolbar { ShareLink(item: app.lxlLog.joined(separator: "\n")) }
+        .toolbar { LogShareLink(iconOnly: true) }
+    }
+}
+
+/// Shares lxl.log (the file lxl writes the same lines to), not the lines joined: that string was built at every
+/// redraw, and the views showing it redraw with every batch of log lines
+struct LogShareLink: View {
+    @Environment(AppModel.self) private var app
+    var iconOnly = false
+    var body: some View {
+        if let url = app.lxlLogFile {
+            if iconOnly { ShareLink(item: url) } else { ShareLink(item: url) { Label("Share Log", systemImage: "square.and.arrow.up") } }
+        }
     }
 }
 
