@@ -5,12 +5,25 @@
 #
 #   copies N <guest glob>                  N spans for each matching file new to the plan (several run at once)
 #   jit N <guest glob> <size> <off:len>…   while a matching file is in the plan: N code caches of size bytes
-# Not hinted: a second copy of clang's libclang-cpp and LLVM (cargo test can link two programs at once):
-# 175 MB more at every launch, learned with one relaunch when it happens.
+# (Extra copies of a new file are guesses: dropped after 2 launches if nothing used them, kept while used.)
 
 # apt runs its helpers (http, store, gpgv/sqv) side by side, each with OpenSSL and apt's library
 copies 4 /usr/lib/aarch64-linux-gnu/libcrypto.so.3
 copies 4 /usr/lib/aarch64-linux-gnu/libapt-pkg.so.*
+
+# clang (the C/C++ compiler, rustc's linker): next to clangd, or two links at once under cargo test
+copies 2 /usr/lib/llvm-*/bin/clang
+copies 2 /usr/lib/aarch64-linux-gnu/libclang-cpp.so.*
+copies 2 /usr/lib/aarch64-linux-gnu/libLLVM.so.*
+
+# Python: its packages' install scripts compile modules with several interpreters at once
+copies 3 /usr/bin/python3.*
+copies 3 /usr/lib/aarch64-linux-gnu/libpython3.*.so*
+
+# Node: npm test runs node under npm (and the test runner's own)
+copies 3 /usr/bin/node
+copies 3 /usr/lib/aarch64-linux-gnu/libnode.so.*
+copies 3 /usr/lib/aarch64-linux-gnu/libicu*.so.*
 
 # Rust: cargo runs up to CARGO_BUILD_JOBS (2 on iOS) compilers at once; clippy-driver and rustdoc share
 # librustc_driver and LLVM with rustc

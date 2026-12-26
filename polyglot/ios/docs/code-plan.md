@@ -131,15 +131,17 @@ layout to prepare); copies and code caches can, so `guest/code-hints.txt` lists 
 | `copies 4` libcrypto, libapt-pkg | apt runs http, store and gpgv/sqv side by side; the learned plan had 6 and 4 |
 | `copies 2` rustc, librustc_driver, rustc's LLVM | cargo runs 2 compilers at once (`CARGO_BUILD_JOBS=2`), clippy-driver next to rustc |
 | `copies 2` java, libjvm, the JDK's libraries | maven's JVM and surefire's for the tests |
-| `jit 2` 240 MB caches, once `polyglot-jit.sha256` is there | the same two JVMs; regions as learned on the Mac |
+| `jit 2` 240 MB caches, while the JIT libjvm.so is in the plan | the same two JVMs; regions as learned on the Mac |
+| `copies 2` clang, libclang-cpp, Debian's LLVM | clang next to clangd, two links at once under cargo test |
+| `copies 3` python3.X, libpython | Python packages' install scripts compile with several interpreters |
+| `copies 3` node, libnode, ICU | npm test: node under npm and the test runner's |
 
 Every prepared page counts in the app's memory footprint (knowledge/apple/ios-jit.md), so hints are only for
 what is new: a copy hint applies to files new to the plan (wanted, no span yet), its extra spans are guesses
 (gone after 2 launches unused), and a file the plan knows keeps the copies it learned (kept while used). A
 code-cache hint applies while the JIT build's libjvm.so is in the plan (Java ran in the last 10 launches, or it
 is new). A first version (11c07c4) gave known files their copies at every launch: the Mac run then prepared
-1179 MB at its last launch. Not hinted: a second copy of clang's libclang-cpp and LLVM (cargo test linked two
-programs at once once): 175 MB at every launch, for one relaunch saved.
+1179 MB at its last launch.
 
 Result (Mac, `--plan --session --only rust,java`, all 21 steps pass): 8 relaunches without hints (run
 51934143955), 5 with the first version (51936382377): install base (dpkg-deb: an e2e artifact, the setup and the
