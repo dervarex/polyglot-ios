@@ -67,8 +67,16 @@ final class LinuxSystem: LinuxRunner {
            FileManager.default.fileExists(atPath: res.path) {
             setenv("LXL_PLAN_HINTS", res.path, 1)
         }
+        // prepared code memory stays resident (it counts in the app's footprint, ~3 GB on the A16 iPad): with little
+        // free at launch, prepare less (the plan keeps what was used last; the rest needs a relaunch when used)
+        var budget = ""
+        if getenv("LXL_PLAN_MAX_MB") == nil, pg_available_mb() > 0 {
+            let mb = max(512, min(1536, pg_available_mb() / 2))
+            setenv("LXL_PLAN_MAX_MB", String(mb), 1)
+            budget = " (budget \(mb) MB of \(pg_available_mb()) MB free)"
+        }
         _ = pg_plan_prepare(planURL.path, &msg, msg.count)
-        planMessage = String(cString: msg)
+        planMessage = String(cString: msg) + budget
         pg_detach()
         detached = true
         if extracted { forgetFailedCargoProbes() }

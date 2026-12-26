@@ -59,7 +59,9 @@ All Linux processes of a run live in the one host process (iOS allows no other).
   private writable memory (heap, data, all thread stacks, libraries' data, also inside TXM code memory) is saved
   before the child runs and put back afterwards, so a child that runs code and exits without exec (dash's builtins
   in a pipeline) leaves no trace. Only pages in memory are copied (`mincore`; 1–10 MB for cargo and rustc); pages
-  that were not and that the child wrote become zeros again. Over 256 MB: only the used stack comes back.
+  that were not and that the child wrote become zeros again. Over 256 MB: only the used stack comes back, and
+  glibc's `__environ` (found in libc.so.6's dynamic symbols): Rust's `Command` sets it in the child before
+  `execvp`, and the parent would keep the child's array, which it frees right after.
   One fork at a time per process (another forking thread waits), and none while a vfork child runs on it.
 - `fork` in a program with several threads (cargo starts each rustc from one of its job threads): the program's
   other threads are held until the child calls `execve` or ends, since for the child they do not exist and glibc's

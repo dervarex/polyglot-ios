@@ -33,7 +33,10 @@ cannot be prepared by a script that has already detached."
    - files noted as wanted (see 4) get spans predicted from their program headers;
    - the JIT reservations, each region grown a bit (code caches: by as much again, at least 4 MB), and spare
      small write+exec pages.
-   Budget: `LXL_PLAN_MAX_MB` (default 1536). Entries unused for 10 launches are dropped.
+   Budget: `LXL_PLAN_MAX_MB` (default 1536; the app sets half of what iOS says is free at launch, 512 to 1536 MB,
+   shown in Settings → "Prepared at launch" as "budget N MB of M MB free"), and at most 1024 spans (`NSPAN` in code.c; 512 until 2026-12-26, which
+   a Mac run of every language reached; wanted spans beyond it are logged: "plan: N more spans wanted than …").
+   Entries unused for 10 launches are dropped.
 3. **Then lxl lets the debugger go** (`lxl_detach`: `brk #0xf00d` with x16 = 0, which `universal.js` answers by
    detaching). From then on lxl never asks the debugger for anything (`region()` fails with ENOMEM, no `brk`).
    Code memory that is already prepared keeps working (CS_DEBUGGED stays set).

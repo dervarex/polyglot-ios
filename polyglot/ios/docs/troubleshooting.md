@@ -46,7 +46,11 @@ and `cc1` (use clang), Go programs, `rust-lld`.
 **A crash report with a library and offset**, e.g. `pc = 0x4001... (cargo+0x819660)`
 lxl prints where the program crashed; the offset is the file's own address (since 2026-12-25; before, it was the
 file offset, which differs by 0x10000 in rustup's binaries), so `objdump -d --start-address=0x819660 FILE` and
-`nm FILE | sort` name the function. How the Rust 1.101 crashes were found, in this order (each step a few
+`nm FILE | sort` name the function. Since 2026-12-26 the report also lists the callers from the frame records
+(`#1 = … (libc.so.6+0x2225c)`; a program built without frame pointers gives fewer or wrong ones) and names host
+code as `(host LIBRARY: SYMBOL+off)`. A label after the fault address says where it happened: none for a program
+thread in program code, "(in lxl)" for a program thread inside lxl, and none with the whole launch ending
+("lxl exit -11") for a thread of lxl's own (the kicker, a thread that already left its program). How the Rust 1.101 crashes were found, in this order (each step a few
 seconds to a minute under qemu):
 1. Run the same program under plain qemu without lxl (`qemu-aarch64 -L ROOT ROOT/path/prog args`, `HOME` set).
    If it works there, the bug is lxl's.
