@@ -9,7 +9,7 @@ usage: e2e.py --lxl PATH --helpers DIR --work DIR [--only python,rust] [--reuse]
 Prints RESULT lines; exit status 1 when any step failed.
 See polyglot/ios/docs/testing.md.
 """
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, tarfile, time, urllib.request
+import argparse, atexit, errno, hashlib, json, os, re, shlex, shutil, subprocess, sys, tarfile, threading, time, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 POLYGLOT = os.path.dirname(os.path.dirname(HERE))
@@ -22,6 +22,8 @@ failed = []
 LOGS = None   # folder for every step's whole output (--logs)
 PLAN = None        # --plan: the code plan file
 RELAUNCHES = []    # --plan: steps that ran again after a "relaunch"
+SESSION = False    # --session: steps share launches as in the app (one lxl process runs step after step)
+LAUNCHES = 0       # --session: lxl processes ("app launches") started
 # step time limits are for the Mac (native arm64); under qemu everything is ~10x slower: E2E_TIME_FACTOR=10
 TIME_FACTOR = float(os.environ.get("E2E_TIME_FACTOR", "1"))
 
@@ -115,6 +117,130 @@ def fetch_rootfs(dest, cache):
 class Lxl:
     def __init__(self, lxl, root):
         self.lxl, self.root = lxl, root
+        self.proc = None   # --session: the running launch
+        self.seq = 0
+        atexit.register(self.end_session, True)
+
+    def ctl_write(self, msg, wait=30):
+        """Hands msg to the loop (FIFO): waits while the loop is between two reads; False if it is gone."""
+        path, t0 = os.path.join(self.host(self.SDIR), "ctl"), time.time()
+        while self.proc and self.proc.poll() is None and time.time() - t0 < wait:
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError as e:
+                if e.errno != errno.ENXIO:   # (ENXIO: no reader at this moment)
+                    raise
+                time.sleep(0.05)
+                continue
+            try:
+                os.set_blocking(fd, True)
+                os.write(fd, msg.encode())
+            finally:
+                os.close(fd)
+            return True
+        return False
+
+    # ---- --session: one lxl process ("launch") runs step after step, as the app does. A bash loop inside reads
+    # step numbers from a FIFO and runs <dir>/cmd-N.sh; lxl's own lines (misses, crashes) go to its stderr and
+    # belong to the step that was running. A step that needs a relaunch ends the launch; the next one starts anew
+    # with the plan the last one saved. (Language servers and traced reruns still get a launch of their own.)
+    SDIR = "/opt/polyglot/e2e-session"
+
+    def host(self, guest):
+        return os.path.join(self.root, guest.lstrip("/"))
+
+    def start_session(self):
+        global LAUNCHES
+        d = self.host(self.SDIR)
+        os.makedirs(d, exist_ok=True)
+        ctl = os.path.join(d, "ctl")
+        if not os.path.exists(ctl):
+            os.mkfifo(ctl)
+        with open(os.path.join(d, "loop.sh"), "w") as f:
+            f.write(f"""D={self.SDIR}
+while :; do
+  read -r n < $D/ctl || continue
+  [ "$n" = exit ] && exit 0
+  bash $D/cmd-$n.sh > $D/out-$n 2>&1 < /dev/null
+  echo $? > $D/rc-$n
+done
+""")
+        self.forget_failed_cargo_probes()   # (the app does it at every launch)
+        LAUNCHES += 1
+        self.lines, self.lock = [], threading.Lock()
+        self.proc = subprocess.Popen(self.argv(f"bash {self.SDIR}/loop.sh", login=False), stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT)
+
+        def reader(p, lines, lock):
+            for raw in p.stdout:
+                with lock:
+                    lines.append(raw.decode(errors="replace").rstrip("\n"))
+        threading.Thread(target=reader, args=(self.proc, self.lines, self.lock), daemon=True).start()
+        self.taken = 0   # lxl lines already given to a step
+
+    def end_session(self, kill=False):
+        """Ends the launch: the loop exits, lxl saves the plan and ends (killed after 2 minutes, or at once)."""
+        if not self.proc:
+            return
+        p, self.proc = self.proc, None
+        if not kill and p.poll() is None:
+            self.proc = p
+            sent = self.ctl_write("exit\n")
+            self.proc = None
+            try:
+                if not sent:
+                    raise OSError("the loop did not take the exit")
+                p.wait(timeout=120)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                print(f"(the launch did not end by itself ({e}): killed, its plan is not saved)")
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+
+    def session_lines(self):
+        with self.lock:
+            new = self.lines[self.taken:]
+            self.taken = len(self.lines)
+        return new
+
+    def session_run1(self, script, cwd, env, timeout, login):
+        if not self.proc or self.proc.poll() is not None:
+            if self.proc:
+                self.end_session(kill=True)
+            self.start_session()
+        self.seq += 1
+        n, d = self.seq, self.host(self.SDIR)
+        with open(os.path.join(d, f"cmd-{n}.sh"), "w") as f:
+            f.write("".join(f"export {shlex.quote(e)}\n" for e in env))
+            f.write(f"cd {shlex.quote(cwd)} || exit 99\nexec /bin/bash {'-l ' if login else ''}-c {shlex.quote(script)}\n")
+        rc_path, t0 = os.path.join(d, f"rc-{n}"), time.time()
+        code, note = None, ""
+        if not self.ctl_write(f"{n}\n", wait=120):   # (the first time: lxl prepares the plan first)
+            code, note = -2, f"\n(the launch did not take the step: lxl exit {self.proc.poll() if self.proc else '?'})"
+            self.end_session(kill=True)
+        while code is None:
+            try:
+                txt = open(rc_path).read().strip()
+                if txt:
+                    code = int(txt)
+                    break
+            except OSError:
+                pass
+            if self.proc.poll() is not None:
+                code, note = -2, f"\n(the launch ended during this step: lxl exit {self.proc.returncode})"
+                self.end_session(kill=True)
+            elif time.time() - t0 > timeout:
+                code, note = -1, "\n(timed out: the launch was killed)"
+                self.end_session(kill=True)
+            else:
+                time.sleep(0.2)
+        try:
+            out = open(os.path.join(d, f"out-{n}"), errors="replace").read()
+        except OSError:
+            out = ""
+        time.sleep(0.3)   # (lxl's lines of the step's last moments)
+        lx = self.session_lines() if hasattr(self, "lock") else []
+        return code, out + ("\n" + "\n".join(lx) if lx else "") + note
 
     def argv(self, script, cwd="/root", env=(), login=True, trace=False, limit=0):
         # limit: lxl gives up by itself after that many seconds and first prints what each thread waits in
@@ -149,20 +275,28 @@ class Lxl:
         while PLAN and (code != 0 or install) and "relaunch through StikDebug" in out and n < 3:
             n += 1
             RELAUNCHES.append(name)
+            if SESSION:
+                self.end_session()   # (the next step starts a new launch; that one removes failed cargo probes)
             self.forget_failed_cargo_probes()
             code, out, dt = self.run1(f"{name} (after relaunch {n})", script, cwd, env, timeout, show, login, trace)
         if PLAN and code != 0 and not trace and not expect_fail and not name.startswith("lsp"):   # for the logs: where it failed
+            self.end_session()
             self.run1(f"{name} (traced)", script, cwd, env, timeout, 1, login, True)
         return code, out, dt
 
     def run1(self, name, script, cwd, env, timeout, show, login, trace):
         timeout = int(timeout * TIME_FACTOR)
         t0 = time.time()
-        try:
+        if SESSION and not trace:
+            code, out = self.session_run1(script, cwd, list(ENV) + list(env), timeout, login)
+        else:
+          try:
+            if SESSION:
+                self.end_session()
             p = subprocess.run(self.argv(script, cwd, env, login, trace, limit=max(timeout - 20, 10)),
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
             out, code = p.stdout.decode(errors="replace"), p.returncode
-        except subprocess.TimeoutExpired as e:
+          except subprocess.TimeoutExpired as e:
             out, code = (e.stdout or b"").decode(errors="replace") + "\n(timed out)", -1
         dt = time.time() - t0
         if code != 0:   # a JVM that crashed wrote its report into the root: it goes into the log (si_addr, registers, code)
@@ -270,8 +404,12 @@ def main():
     # as the app since 2026-12-25 (docs/code-plan.md): every lxl run is a launch that prepares the code plan and
     # lets the (fake) debugger go; a step that found code memory missing runs once more (a relaunch)
     ap.add_argument("--plan", action="store_true")
+    # with --plan: steps share launches as in the app (one lxl process runs step after step until something needs
+    # a relaunch); without it every step is a launch, which ages the plan ~50x faster than the app does
+    ap.add_argument("--session", action="store_true")
     a = ap.parse_args()
-    global PLAN
+    global PLAN, SESSION
+    SESSION = a.session and a.plan
     if a.plan:
         PLAN = os.path.join(a.work, "lxl-plan.txt")
         if os.path.exists(PLAN):
@@ -387,6 +525,7 @@ def main():
         if spec.get("lsp"):
             pdir = "/root/projects/" + (f"{lid}_err" if st else f"{lid}-{spec['templates'][0]['id']}")
             c, _, _ = lx.run(f"lsp check {lid}", spec["lsp"]["check"])
+            lx.end_session()   # (the language server gets a launch of its own: it talks over stdin/stdout)
             t1 = time.time()
             ans = lsp_check(lx, spec, pdir) if c == 0 else None
             if PLAN and c == 0 and ans is None:   # (its first start may have found code memory missing: relaunch)
@@ -395,7 +534,10 @@ def main():
             caps = sorted((ans or {}).get("result", {}).get("capabilities", {}).keys())
             result(f"{lid} language server answers", ans is not None and "result" in ans,
                    f"{time.time() - t1:.1f}s, " + (",".join(c for c in caps if c in ("completionProvider", "hoverProvider", "definitionProvider")) or str(ans)[:200]))
+    lx.end_session()
     if PLAN:
+        if SESSION:
+            print(f"\nlaunches (lxl processes, steps sharing them as in the app): {LAUNCHES}")
         print(f"\nrelaunches (steps run again after code memory was missing): {len(RELAUNCHES)}: {', '.join(RELAUNCHES)}")
         if LOGS and os.path.exists(PLAN):
             shutil.copy(PLAN, os.path.join(LOGS, "lxl-plan.txt"))

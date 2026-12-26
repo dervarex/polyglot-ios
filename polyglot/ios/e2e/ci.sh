@@ -2,7 +2,7 @@
 # GitHub macOS arm64 runner: the iPad's language installs end to end through lxl (see ../docs/testing.md).
 # Builds lxl and the guest helpers, then e2e.py on a case-sensitive volume (iOS file systems are case-sensitive,
 # macOS's is not: Debian has files that differ only in case, e.g. linux-libc-dev's netfilter headers).
-# usage: e2e/ci.sh [--only python,rust] [--plan]
+# usage: e2e/ci.sh [--only python,rust] [--plan [--session]]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 IOS=$PWD

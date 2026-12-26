@@ -95,6 +95,16 @@ are case-sensitive, and Debian has files differing only in case). It then runs e
   plan at the end. A step that still fails runs once more with `--trace`, for its log only (`... (traced)`). The lxl workflow (`ci/macos.sh`) does the same for
   hello, spawn, rustc, cargo, jit and fault (`*-plan`, `*-plan-2` after a relaunch). `jit-plan` fails one check
   by design: mprotect of plain memory to exec cannot work after the detach.
+- Input `plan: session` (`sync.sh --session`, 2026-12-26): the same, but steps share launches as in the app. One
+  lxl process (a "launch") runs a bash loop (`/opt/polyglot/e2e-session/loop.sh`) that takes step numbers from a
+  FIFO and runs `cmd-N.sh`; lxl's own lines (misses, crashes) go to its stderr and belong to the step that was
+  running. A step that needs a relaunch ends the launch (the loop exits, lxl saves the plan); the next step
+  starts a new one. Language servers and traced reruns get a launch of their own. Why: with one launch per step
+  the plan ages ~50x faster than in the app and every program starts from a freshly prepared launch, so what
+  goes wrong only after many programs in one launch (spans given back and fitted again, several copies at
+  once) never showed; the iPad's first installs went wrong in ways the per-step runs had passed. The summary
+  says how many launches there were. Local (qemu): `E2E_TIME_FACTOR=10 e2e.py --lxl <qemu wrapper> ... --plan
+  --session`.
 - Artifact `ios-e2e`: `results.txt` (RESULT lines), `e2e.txt` (all output), `logs/NNN-<step>.txt` (each step's
   full output). A crashing step also shows "lxl lines:", lxl's own messages from that step.
 - A failed `dpkg` step is retried once with `dpkg --configure -a && apt-get -y -f install`.
