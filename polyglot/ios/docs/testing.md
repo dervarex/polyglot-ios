@@ -148,9 +148,10 @@ not the project list, actions through `Projects.command`/`script`):
 | Step | Passes when |
 |---|---|
 | `install <id>` | for the language and everything it needs; the install script and check pass (45 min limit) |
-| `version <id>` | the spec's version command exits 0 (its first line is shown) |
+| `version <id>` | the spec's check passes and its version command exits 0 (its first line is shown) |
 | `java stress` | 8 rounds of 2 `java -version` at once: 16 of 16 started |
 | `<id>/<template> build/run/test/check` | exit 0; a run also prints the template's `expect` (20 min limit) |
+| (any other step of a language) | is skipped (`skip`) when an install it needs failed |
 | `<id> error on line N` | the spec's `selftest.errorFile` fails and names line N |
 | `<id> language server answers` | `initialize` is answered (180 s) |
 | `rust: build with a crate` | `cargo add itoa@1` and the cargo template's build pass |
@@ -162,13 +163,16 @@ not the project list, actions through `Projects.command`/`script`):
 - **State** is `Documents/selftest.json` (languages, next step, tries, results, one line per launch with what was
   prepared and the memory). The **report** `Documents/selftest-report.txt` is rewritten after every step: device
   and commit (`PolyglotCommit` in Info.plist, set by `ci.sh`), launches, `RESULT ok/FAIL/rel` lines like the
-  e2e's, relaunches, and for each failure the last 80 lines of its output and the last 200 lines of `lxl.log`.
+  e2e's, relaunches, and for each failure the output lines that look like errors, its last 80 lines, and the
+  last 200 lines of `lxl.log` that are not "program started" (`LXL_LOG_EXEC`) lines, then the last 15 of those.
   A step that hits its time limit is stopped after `pg_dump`, so the log ends with where every thread was.
 - Stop kills the running program (exec stops it when its task is cancelled) and keeps the results.
 - In the simulator (`app/ci.sh` with `SELFTEST=rust,java`, or `public/sync.sh --run app --selftest rust,java`)
   the real app is launched with `-selftest rust,java`. It sets up Debian and starts the test by itself, is
   closed and opened again after the 4th result (it must go on with the step it was in), and the report and lxl
-  logs end up in the `polyglot-ios-app-out` artifact (`selftest-*`). The simulator has no code plan, so
+  logs end up in the `polyglot-ios-app-out` artifact (`selftest-*`). Debian goes on a case-sensitive volume
+  there (`Application Support/Linux` is a link to it): the simulator keeps app data on the Mac's case-insensitive
+  APFS, and dpkg failed on perl-modules' files that differ only in case. The simulator has no code plan, so
   relaunches for code memory are only tested on the iPad.
 - `-demo -screen selftest` shows the page with made-up results (screenshot `selftest-light.png`).
 

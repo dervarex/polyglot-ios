@@ -154,6 +154,11 @@ final class SelfTestRunner {
                     advance()
                     continue
                 }
+                if let failed = installFailed(for: step) {   // (it would only fail too, and fill the report)
+                    record(step.name, "skip", "\(failed) failed", nil)
+                    advance()
+                    continue
+                }
                 state!.tries += 1
                 save()
                 current = step.name
@@ -193,6 +198,19 @@ final class SelfTestRunner {
         app.message = "The self-test needs a relaunch (code memory). Close Polyglot and open it again through StikDebug: the self-test goes on by itself."
     }
 
+    /// the failed install among those a step needs ("install build"), if one did
+    private func installFailed(for step: Step) -> String? {
+        let id: String
+        switch step.kind {
+        case .install: return nil
+        case .version(let i), .action(let i, _, _), .errorSample(let i), .lsp(let i): id = i
+        case .javaStress: id = "java"
+        case .crate: id = "rust"
+        }
+        let failed = Set((state?.results ?? []).filter { $0.status == "FAIL" }.map(\.name))
+        return app.languages.withDependencies(id).map { "install \($0.id)" }.first(where: failed.contains)
+    }
+
     private func advance() {
         state!.next += 1
         state!.tries = 0
@@ -213,8 +231,11 @@ final class SelfTestRunner {
             let res = await app.installNow(id, timeout: 45 * 60, also: out.add)
             return (res.ok, res.timedOut ? "timed out after 45 min (where programs were: in the lxl log below)" : "")
         case .version(let id):
-            guard let v = app.languages[id]?.spec.version, !v.isEmpty else { return (true, "") }
-            let e = await r.exec("\(v) 2>&1", cwd: "/root", env: [:], timeout: 300, onOutput: out.add)
+            guard let spec = app.languages[id]?.spec else { return (false, "unknown") }
+            let v = spec.version.flatMap { $0.isEmpty ? nil : $0 } ?? "true"
+            // (the check first: a version command ending in "| head" exits 0 without the program)
+            let e = await r.exec("( \(spec.check) ) >/dev/null 2>&1 || { echo \"its check fails: \"\(shq(spec.check)); exit 1; }\n\(v) 2>&1",
+                                 cwd: "/root", env: [:], timeout: 300, onOutput: out.add)
             return (e.ok, SelfTestRunner.firstLine(e.output))
         case .javaStress:
             let e = await r.exec("for i in $(seq 8); do java -version 2>&1 | tail -1 & java -version 2>&1 | tail -1 & wait; done",
@@ -319,17 +340,18 @@ final class SelfTestRunner {
         t += s.stopped ? ", stopped by hand" : (s.finished == nil ? ", not finished" : "")
         t += "\n\n" + s.launches.joined(separator: "\n") + "\n\n"
         for r in s.results {
-            let tag = r.status == "ok" ? "ok  " : (r.status == "FAIL" ? "FAIL" : "rel ")
+            let tag = ["ok": "ok  ", "FAIL": "FAIL", "skip": "skip"][r.status] ?? "rel "
             t += "RESULT \(tag) \(r.name)" + (r.detail.isEmpty ? "" : "  (\(r.detail))") + "\n"
         }
         let all = steps
         if s.next < all.count {
             t += "\nnot run yet: " + all[s.next...].map(\.name).joined(separator: ", ") + "\n"
         }
-        let finals = s.results.filter { $0.status != "relaunch" }
-        let failed = finals.filter { $0.status == "FAIL" }
+        let failed = s.results.filter { $0.status == "FAIL" }
+        let ok = s.results.filter { $0.status == "ok" }.count, skipped = s.results.filter { $0.status == "skip" }.count
         t += "\nrelaunches (steps run again after code memory was missing): \(s.relaunches.count)" + (s.relaunches.isEmpty ? "" : ": " + s.relaunches.joined(separator: ", "))
-        t += "\n\(finals.count - failed.count) ok, \(failed.count) failed" + (failed.isEmpty ? "" : ": " + failed.map(\.name).joined(separator: ", ")) + "\n"
+        t += "\n\(ok) ok, \(failed.count) failed" + (failed.isEmpty ? "" : ": " + failed.map(\.name).joined(separator: ", "))
+        t += (skipped > 0 ? ", \(skipped) skipped (an install they need failed)" : "") + "\n"
         for f in failed where f.details != nil {
             t += "\n\n=== \(f.name) (\(f.detail))\n" + f.details!
         }
@@ -345,18 +367,28 @@ final class SelfTestRunner {
     }
 
     private func failure(_ output: String) -> String {
-        let tail = output.split(separator: "\n", omittingEmptySubsequences: false).suffix(80).joined(separator: "\n")
-        return "--- output (last 80 lines)\n" + tail + "\n--- lxl log (last 200 lines)\n" + logTail(200)
+        let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
+        // (apt's real error is often far above its last lines: "dpkg: error processing archive ...")
+        let errors = lines.filter { $0.range(of: SelfTestRunner.errorWords, options: [.regularExpression, .caseInsensitive]) != nil }.suffix(60)
+        return "--- output lines that look like errors (last 60)\n" + errors.joined(separator: "\n")
+            + "\n--- output (last 80 lines)\n" + lines.suffix(80).joined(separator: "\n")
+            + "\n--- lxl log (last 200 lines)\n" + logTail(200)
     }
 
-    /// the end of lxl.log (a crash report, or where every thread was when a step timed out)
+    static let errorWords = #"error|fail|fatal|denied|not permitted|segmentation|signal|killed|abort|cannot|unable|no such|lxl:|panic|exception"#
+
+    /// the end of lxl.log without its "program started" lines (LXL_LOG_EXEC: hundreds a second while dpkg works),
+    /// then the last few of those: a crash report, or where every thread was when a step timed out
     private func logTail(_ lines: Int) -> String {
         guard let url = app.lxlLogFile, let h = try? FileHandle(forReadingFrom: url) else { return "(no lxl log)" }
         defer { try? h.close() }
         let end = (try? h.seekToEnd()) ?? 0
-        try? h.seek(toOffset: end > 160_000 ? end - 160_000 : 0)
-        let d = (try? h.readToEnd()) ?? Data()
-        return String(decoding: d, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).suffix(lines).joined(separator: "\n")
+        try? h.seek(toOffset: end > 4_000_000 ? end - 4_000_000 : 0)
+        let all = String(decoding: (try? h.readToEnd()) ?? Data(), as: UTF8.self).split(separator: "\n")
+        let starts = all.filter { $0.contains(": execve ") }
+        let rest = all.filter { !$0.contains(": execve ") }.suffix(lines)
+        return (rest.isEmpty ? "(nothing but program starts)" : rest.joined(separator: "\n"))
+            + "\n--- last programs started\n" + starts.suffix(15).joined(separator: "\n")
     }
 
     // ---- small things

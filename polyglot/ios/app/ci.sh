@@ -80,6 +80,13 @@ xcrun simctl terminate "$DEV" com.dervarex.polyglot 2>/dev/null || true
 xcrun simctl ui "$DEV" appearance light
 DATA=$(xcrun simctl get_app_container "$DEV" com.dervarex.polyglot data)
 DOCS=$DATA/Documents
+# Debian on a case-sensitive volume, as on the iPad (the simulator keeps app data on the Mac's case-insensitive
+# APFS, where perl-modules' files that differ only in case broke dpkg: Settings → Self-Test run 52000567210)
+hdiutil create -quiet -size 40g -type SPARSE -fs "Case-sensitive APFS" -volname simlinux "${RUNNER_TEMP:-/tmp}/simlinux.sparseimage"
+hdiutil attach -quiet "${RUNNER_TEMP:-/tmp}/simlinux.sparseimage" -mountpoint /Volumes/simlinux
+mkdir -p "$DATA/Library/Application Support" /Volumes/simlinux/Linux
+rm -rf "$DATA/Library/Application Support/Linux"
+ln -s /Volumes/simlinux/Linux "$DATA/Library/Application Support/Linux"
 R=$DOCS/selftest-report.txt
 rm -f "$R" "$DOCS/selftest.json"
 xcrun simctl launch "$DEV" com.dervarex.polyglot -selftest "$SELFTEST" >/dev/null

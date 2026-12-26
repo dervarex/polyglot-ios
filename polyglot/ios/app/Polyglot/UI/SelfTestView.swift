@@ -49,17 +49,18 @@ struct SelfTestView: View {
                 Section("Results") {
                     ForEach(s.results) { r in
                         HStack(alignment: .firstTextBaseline) {
-                            Image(systemName: r.status == "ok" ? "checkmark.circle.fill" : (r.status == "FAIL" ? "xmark.octagon.fill" : "arrow.clockwise.circle"))
-                                .foregroundStyle(r.status == "ok" ? .green : (r.status == "FAIL" ? .red : .orange))
+                            Image(systemName: ["ok": "checkmark.circle.fill", "FAIL": "xmark.octagon.fill", "skip": "minus.circle"][r.status] ?? "arrow.clockwise.circle")
+                                .foregroundStyle(r.status == "ok" ? .green : (r.status == "FAIL" ? .red : (r.status == "skip" ? .secondary : .orange)))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(r.name)
                                 if !r.detail.isEmpty { Text(r.detail).font(.caption).foregroundStyle(.secondary) }
                             }
                         }
                     }
-                    let finals = s.results.filter { $0.status != "relaunch" }
-                    let failed = finals.filter { $0.status == "FAIL" }.count
-                    Text("\(finals.count - failed) ok, \(failed) failed, \(s.relaunches.count) relaunches" + (s.finished != nil ? " · finished" : (s.stopped ? " · stopped" : "")))
+                    let ok = s.results.filter { $0.status == "ok" }.count, failed = s.results.filter { $0.status == "FAIL" }.count
+                    let skipped = s.results.filter { $0.status == "skip" }.count
+                    Text("\(ok) ok, \(failed) failed" + (skipped > 0 ? ", \(skipped) skipped" : "") + ", \(s.relaunches.count) relaunches"
+                         + (s.finished != nil ? " · finished" : (s.stopped ? " · stopped" : "")))
                         .font(.callout.weight(.semibold))
                 }
                 Section {
