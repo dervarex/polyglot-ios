@@ -10,6 +10,24 @@
 #include <time.h>
 #include <unistd.h>
 #include <TargetConditionals.h>
+#include <mach/mach.h>
+#if __has_include(<os/proc.h>) && TARGET_OS_IPHONE
+#include <os/proc.h>
+#define HAVE_OS_PROC 1
+#endif
+
+long pg_footprint_mb(void) {   /* (prepared code memory counts in full: every page of it is touched) */
+    task_vm_info_data_t vi;
+    mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+    return task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &n) == KERN_SUCCESS ? (long)(vi.phys_footprint >> 20) : -1;
+}
+long pg_available_mb(void) {
+#ifdef HAVE_OS_PROC
+    return (long)(os_proc_available_memory() >> 20);
+#else
+    return -1;
+#endif
+}
 
 extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
 

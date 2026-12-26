@@ -372,6 +372,10 @@ struct SettingsSheet: View {
                             LabeledContent("Prepared at launch", value: l.planMessage.isEmpty ? "–" : l.planMessage)
                             LabeledContent("Debugger", value: "let go after that" + (app.needsRelaunch ? "; a relaunch prepares more" : ""))
                         }
+                        LabeledContent("Memory") {   // (read when Settings opens; the prepared code memory is in it)
+                            let used = pg_footprint_mb(), more = pg_available_mb()
+                            Text("\(used) MB in use" + (more >= 0 ? ", iOS allows \(more) MB more" : ""))
+                        }
                         LabeledContent("Debian", value: l.setUp ? "Debian 13 (trixie), arm64" : "not set up")
                         LabeledContent("Projects", value: "Files → On My iPad → Polyglot → Projects")
                     } else {

@@ -17,6 +17,9 @@ int pg_debugger_attached(void);
 int pg_plan_prepare(const char *plan, char *msg, size_t msgsz);
 void pg_detach(void);
 long pg_missing(void);
+/* memory: what the app uses (phys_footprint), what iOS lets it use more (os_proc_available_memory; -1: unknown) */
+long pg_footprint_mb(void);
+long pg_available_mb(void);
 void pg_plan_save(void);
 
 int pg_session_open(const char *root);

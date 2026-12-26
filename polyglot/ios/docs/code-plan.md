@@ -47,8 +47,10 @@ cannot be prepared by a script that has already detached."
      processes with libc and the compiler's libraries at once. A file with 16 MB of code or more (LLVM, clang,
      rustc) gets one more per launch only: a script that runs the compiler again and again would otherwise ask
      for a 100 MB copy each time (a local run reached 1.1 GB that way).
-   - A young plan (under 40 spans of files: the first launches, a new Linux root) also gets Debian's core
-     programs (apt, dpkg, the shells, coreutils, perl, curl, git, python3, …) and their libraries, as guesses.
+   - A young plan (under 40 spans of files: the first launches, a new Linux root; or apt-get has not run in
+     its last 10 launches) also gets Debian's core programs (apt, dpkg, the shells, coreutils, perl, curl, git,
+     python3, …) and their libraries, as guesses. (Until 2026-12-26 only "under 40": Debian's setup fills the
+     plan with more, so the launch after it, the one that installs the base tools, got none of them.)
      Without that, apt died at the first library it missed and each launch got one step further (the base install
      took 3 relaunches on the Mac); with it the first launch ran apt, dpkg, perl, git and curl with no miss (161 MB
      in 133 spans under qemu).

@@ -2122,7 +2122,8 @@ static int pent_predict(const char *gpath, struct pent *e) {
 
 /* A young plan (first launches, a new Linux root) knows nothing of the programs every install runs: apt dies at
  * the first library it misses, the next launch gets one step further. So the core programs of Debian and what they
- * need are prepared too, as guesses (dropped after 2 launches if nothing ran them). */
+ * need are prepared too, as guesses (dropped after 2 launches if nothing ran them), while the plan has few files or
+ * apt-get has not run in its last launches. */
 static const char *base_programs[] = {
     "/usr/bin/bash", "/usr/bin/dash", "/usr/bin/apt-get", "/usr/bin/apt", "/usr/bin/apt-config", "/usr/bin/dpkg",
     "/usr/bin/dpkg-deb", "/usr/bin/dpkg-query", "/usr/bin/dpkg-split", "/usr/bin/dpkg-divert", "/usr/bin/dpkg-trigger",
@@ -2303,7 +2304,14 @@ int code_plan_prepare(const char *path, char *msg, size_t msgsz) {
     launch_no = old + 1;
     int nkeyed = 0;
     for (int i = 0; i < ne; i++) nkeyed += e[i].keyed;
-    if (nkeyed < 40 && want_l) base_wants(e, ne, want_l, guess_l, &nw);
+    /* (young: few files, or apt-get has not run in the last launches. "Few files" alone missed the app's case:
+     * Debian's setup fills the plan with 40+ files, and the launch after it, which installs the base tools, got
+     * none of apt's and dpkg's programs; nor setup.sh's own dpkg-deb, put in place after the first plan) */
+    uint64_t ak[3];
+    int apt_known = 0;
+    if (path_key("/usr/bin/apt-get", ak))
+        for (int i = 0; i < ne && !apt_known; i++) apt_known = e[i].keyed && !memcmp(e[i].key, ak, sizeof ak);
+    if ((nkeyed < 40 || !apt_known) && want_l) base_wants(e, ne, want_l, guess_l, &nw);
     if (want_l) plan_hints(e, ne, want_l, guess_l, &nw);
     for (int i = 0; i < nw && ne < NSPAN; i++)   /* (one more span each, also for a file that has one) */
         if (pent_predict(want_l[i], &e[ne]) == 0) {
