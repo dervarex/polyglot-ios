@@ -1232,6 +1232,7 @@ static long sys_clone(struct regs *r, uint64_t flags, uint64_t sp, int *ptid, ui
     size_t nsaved = 0;
     struct mem_snap *snap = NULL;
     uint8_t *brk_was = me->mm ? me->mm->brk_cur : NULL;
+    uint64_t env_at = 0, env_was = 0;   /* (a fork without a snapshot: glibc's environ, put back) */
     /* one fork window at a time in a process (its memory is put back afterwards), and none while a vfork child
      * runs on it; waiting here counts as parked for a fork that holds the other threads meanwhile */
     int is_fork = !thread && !(flags & CLONE_VM_), is_vfork = !thread && (flags & CLONE_VM_) && (flags & CLONE_VFORK_);
@@ -1268,6 +1269,7 @@ static long sys_clone(struct regs *r, uint64_t flags, uint64_t sp, int *ptid, ui
         if (me->mm && me->mm->brk_lo) { skip[0] = (uint64_t)(uintptr_t)me->mm->brk_cur; skip[1] = (uint64_t)(uintptr_t)me->mm->brk_hi; nskip = 1; }
         snap = mem_snapshot(me->mm ? me->mm->id : 0, skip, nskip, 256u << 20);
         if (!snap && lxl_trace) lxl_log("fork: more than 256 MB to save: the child runs on the parent's memory as with vfork");
+        if (!snap && (env_at = code_libc_environ())) memcpy(&env_was, (void *)(uintptr_t)env_at, sizeof env_was);
         else if (snap && lxl_trace) lxl_log("fork: saved %llu KB of the parent's memory", (unsigned long long)(mem_snap_bytes(snap) >> 10));
     }
     if (wait) {
@@ -1312,6 +1314,7 @@ static long sys_clone(struct regs *r, uint64_t flags, uint64_t sp, int *ptid, ui
         mem_restore_keep(snap, keep, nkeep);
         mem_snap_free(snap);
         if (snap && me->mm) me->mm->brk_cur = brk_was;
+        if (env_at) memcpy((void *)(uintptr_t)env_at, &env_was, sizeof env_was);   /* (no snapshot: environ at least) */
         memcpy(r, saved, nsaved);
         free(saved);
     }

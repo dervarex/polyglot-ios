@@ -315,6 +315,62 @@ const char *code_object_of(uint64_t addr, uint64_t *off) {
     return NULL;
 }
 
+/* where glibc's __environ of the current memory space is (0: no libc.so.6 there, or no such symbol). A fork
+ * without a snapshot (sys.c: the parent has more than 256 MB) puts it back for the parent: Rust's Command sets
+ * environ in the child before execvp, which would otherwise stay and point into memory the parent frees. */
+uint64_t code_libc_environ(void) {
+    static uint64_t value, ino, mtime;
+    static pthread_mutex_t once = PTHREAD_MUTEX_INITIALIZER;
+    uint64_t base = 0;
+    int owner = sys_mm_id();
+    lk();
+    for (int i = nobjects - 1; i >= 0 && !base; i--)
+        if (objects[i].owner == owner && !strcmp(objects[i].name, "libc.so.6")) base = objects[i].lo;
+    ul();
+    if (!base) return 0;
+    char host[4096];
+    if (path_host(L_AT_FDCWD, "/usr/lib/aarch64-linux-gnu/libc.so.6", host, sizeof host, 1)) return 0;
+    int fd = open(host, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    struct stat st;
+    pthread_mutex_lock(&once);
+    if (fstat(fd, &st) == 0 && ((uint64_t)st.st_ino != ino || (uint64_t)st.st_mtime != mtime)) {
+        ino = (uint64_t)st.st_ino;
+        mtime = (uint64_t)st.st_mtime;
+        value = 0;
+        Elf64_Ehdr eh;
+        Elf64_Shdr *sh = NULL;
+        if (pread(fd, &eh, sizeof eh, 0) == sizeof eh && !memcmp(eh.e_ident, ELFMAG, SELFMAG) && eh.e_shentsize == sizeof *sh &&
+            eh.e_shnum && eh.e_shnum <= 256 && (sh = malloc((size_t)eh.e_shnum * sizeof *sh)) &&
+            pread(fd, sh, (size_t)eh.e_shnum * sizeof *sh, (off_t)eh.e_shoff) == (ssize_t)((size_t)eh.e_shnum * sizeof *sh))
+            for (int i = 0; i < eh.e_shnum && !value; i++) {
+                if (sh[i].sh_type != 11 || sh[i].sh_link >= eh.e_shnum) continue;   /* SHT_DYNSYM, and its names */
+                const Elf64_Shdr *ys = &sh[i], *ns = &sh[sh[i].sh_link];
+                if (ys->sh_size > (8u << 20) || ns->sh_size > (8u << 20)) break;
+                uint8_t *y = malloc(ys->sh_size);
+                char *names = malloc(ns->sh_size + 1);
+                if (y && names && pread(fd, y, ys->sh_size, (off_t)ys->sh_offset) == (ssize_t)ys->sh_size &&
+                    pread(fd, names, ns->sh_size, (off_t)ns->sh_offset) == (ssize_t)ns->sh_size) {
+                    names[ns->sh_size] = 0;
+                    for (uint64_t k = 0; k + 24 <= ys->sh_size; k += 24) {   /* Elf64_Sym: name, info, other, shndx, value, size */
+                        uint32_t nm;
+                        uint64_t v;
+                        memcpy(&nm, y + k, 4);
+                        memcpy(&v, y + k + 8, 8);
+                        if (v && nm < ns->sh_size && !strcmp(names + nm, "__environ")) { value = v; break; }
+                    }
+                }
+                free(y);
+                free(names);
+            }
+        free(sh);
+    }
+    uint64_t v = value;
+    pthread_mutex_unlock(&once);
+    close(fd);
+    return v ? base + v : 0;
+}
+
 /* ---- stub pools: written during one code_patch, then executable and never written again (other threads
  * may run stubs in them) ---- */
 struct pool { uint8_t *lo; size_t size, used; int state, down, owner; };   /* state 0 reserved, 1 writable, 2 sealed;
@@ -363,7 +419,7 @@ struct span {
     uint64_t xs[8][2];                                  /* plan then keeps a span of exactly its size */
     char path[256];                                     /* guest path of the last file in it */
 };
-#define NSPAN 512
+#define NSPAN 1024   /* (512 was reached in a Mac run of every language: the plan's hints, last in its list, were dropped) */
 static struct span spans[NSPAN];
 static void keep_entry(const struct span *s);
 static int nspans;
@@ -2314,11 +2370,14 @@ int code_plan_prepare(const char *path, char *msg, size_t msgsz) {
             apt_known = e[i].keyed && !memcmp(e[i].key, ak, sizeof ak) && e[i].last > launch_no - PLAN_KEEP;
     if ((nkeyed < 40 || !apt_known) && want_l) base_wants(e, ne, want_l, guess_l, &nw);
     if (want_l) plan_hints(e, ne, want_l, guess_l, &nw);
-    for (int i = 0; i < nw && ne < NSPAN; i++)   /* (one more span each, also for a file that has one) */
-        if (pent_predict(want_l[i], &e[ne]) == 0) {
+    int dropped = 0;
+    for (int i = 0; i < nw; i++)   /* (one more span each, also for a file that has one) */
+        if (ne == NSPAN) dropped++;
+        else if (pent_predict(want_l[i], &e[ne]) == 0) {
             if (guess_l[i]) e[ne].last = (int)launch_no - PLAN_KEEP + 1;   /* (a guess: dropped after 2 launches unused) */
             ne++;
         }
+    if (dropped) lxl_log("plan: %d more spans wanted than the %d lxl keeps: not prepared", dropped, NSPAN);
     free(want_l);
     /* spans for files never seen (new builds, a first setup, what an install brings): code memory of C bytes with
      * D bytes after it for the data, as many as missing from the plan's spans of no file */

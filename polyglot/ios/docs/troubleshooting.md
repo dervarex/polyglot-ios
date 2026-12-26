@@ -16,6 +16,16 @@ the budget may be used up).
 A request to the debugger got no answer. Since the code plan this can only happen at launch. If it does: is
 StikDebug still in the foreground while Polyglot starts, and is its script assigned to Polyglot?
 
+**`lxl: program crashed: … pc = … (host libsystem_pthread.dylib: …)`**, the whole launch ends
+A crash in the host's own code (lxl or the system's libraries), not in a program: the report names the host
+library and symbol and lists the callers (`#1`, `#2`, …). Seen once on the Mac (2026-12-26, JDK install after a
+relaunch: in libpthread, writing to another thread's structure). Cause not found yet; send the lxl log.
+
+**rustup-init (or another program that forks) crashes in `getenv`** with a garbage fault address
+Was: a forking parent with more than 256 MB of memory gets no snapshot (lxl's fork runs the child on the parent's
+memory) and Rust's child set `environ` before `execvp`. lxl now puts `__environ` back after such a fork
+(2026-12-26). If it happens again, `LXL_TRACE=1` shows "fork: more than 256 MB to save".
+
 **`lxl: system call N not supported (ENOSYS)`**
 The program used a Linux system call lxl does not implement. The program usually copes (falls back) or fails.
 Look up N in `src/linux_abi.h` or the kernel's `include/uapi/asm-generic/unistd.h` (arm64 uses the generic

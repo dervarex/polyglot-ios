@@ -38,6 +38,7 @@ void lxl_thread_altstack(int on);
 int code_init(void);                 /* once; 0 ok, -1 (logged): this system keeps thread data elsewhere */
 void code_set_txm(int on);           /* code memory comes from the debugger (iOS 26+ with TXM) */
 int code_txm(void);
+uint64_t code_libc_environ(void);   /* where glibc's __environ of the current memory space is, or 0 */
 double code_txm_seconds(void);       /* time spent waiting for the debugger in this program */
 uint8_t *code_txm_region(uint8_t *at, size_t size, uint8_t **alias);   /* executable region (at: own memory, or NULL)
                                                                          + writable alias, or NULL */
