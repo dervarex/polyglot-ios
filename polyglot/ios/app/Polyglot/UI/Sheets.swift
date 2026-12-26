@@ -413,7 +413,11 @@ struct LogView: View {
                 .frame(maxWidth: .infinity, alignment: .leading).padding()
         }
         .navigationTitle("lxl log")
-        .toolbar { LogShareLink(iconOnly: true) }
+        .toolbar {
+            // what every program and thread is doing now, into this log (a program that seems stuck)
+            Button { pg_dump() } label: { Label("Where programs are", systemImage: "list.bullet.indent") }.disabled(app.linux == nil)
+            LogShareLink(iconOnly: true)
+        }
     }
 }
 

@@ -992,14 +992,19 @@ static long sys_uname(struct l_utsname *u) {
     return 0;
 }
 
+/* the machine's memory as programs see it (sysinfo, /proc/meminfo, so the JVM's default heap is a quarter of it).
+ * LXL_RAM_MB: less, what the app may use (the iPad app: its footprint + what iOS still allows at launch; with the
+ * iPad's 6 GB the JVM reserved 1.5 GB of heap, which failed, and would not have fit next to ~1 GB of code) */
 uint64_t lxl_ram_bytes(void) {
 #ifdef __APPLE__
     uint64_t m = 0; size_t n = sizeof m;
     sysctlbyname("hw.memsize", &m, &n, NULL, 0);
-    return m;
 #else
-    return (uint64_t)sysconf(_SC_PHYS_PAGES) * (uint64_t)sysconf(_SC_PAGESIZE);
+    uint64_t m = (uint64_t)sysconf(_SC_PHYS_PAGES) * (uint64_t)sysconf(_SC_PAGESIZE);
 #endif
+    const char *e = getenv("LXL_RAM_MB");
+    uint64_t cap = e ? (uint64_t)atoll(e) << 20 : 0;
+    return cap && (cap < m || !m) ? cap : m;
 }
 
 static long sys_sysinfo(struct l_sysinfo *s) {

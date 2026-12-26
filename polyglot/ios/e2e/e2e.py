@@ -429,6 +429,7 @@ def main():
         if os.path.exists(PLAN):
             os.remove(PLAN)
         os.environ.update(LXL_PLAN=PLAN, LXL_DETACH="1", LXL_FAKE_TXM="1")
+        os.environ.setdefault("LXL_RAM_MB", "3000")   # (as the app on the A16 iPad: programs see its ~3 GB, not the machine's)
         if not a.no_hints:   # (the app's hints: guest/code-hints.txt)
             os.environ["LXL_PLAN_HINTS"] = os.path.join(GUEST, "code-hints.txt")
     global LOGS

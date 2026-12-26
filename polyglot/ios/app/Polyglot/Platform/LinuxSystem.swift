@@ -70,10 +70,15 @@ final class LinuxSystem: LinuxRunner {
         // prepared code memory stays resident (it counts in the app's footprint, ~3 GB on the A16 iPad): with little
         // free at launch, prepare less (the plan keeps what was used last; the rest needs a relaunch when used)
         var budget = ""
+        // programs see the app's limit as the machine's memory (the JVM's heap is a quarter of it, rustup sizes its
+        // unpacking by it), not the iPad's 6 GB: footprint now + what iOS still allows
+        if getenv("LXL_RAM_MB") == nil, pg_available_mb() > 0, pg_footprint_mb() > 0 {
+            setenv("LXL_RAM_MB", String(pg_footprint_mb() + pg_available_mb()), 1)
+        }
         if getenv("LXL_PLAN_MAX_MB") == nil, pg_available_mb() > 0 {
             let mb = max(512, min(1536, pg_available_mb() / 2))
             setenv("LXL_PLAN_MAX_MB", String(mb), 1)
-            budget = " (budget \(mb) MB of \(pg_available_mb()) MB free)"
+            budget = " (budget \(mb) MB of \(pg_available_mb()) MB free; programs see \(getenv("LXL_RAM_MB").map { String(cString: $0) } ?? "?") MB)"
         }
         _ = pg_plan_prepare(planURL.path, &msg, msg.count)
         planMessage = String(cString: msg) + budget
