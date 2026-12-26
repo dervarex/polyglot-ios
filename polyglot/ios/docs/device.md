@@ -54,11 +54,16 @@ What to expect, and what to report back:
   needs 0.1 s). Later launches prepare only what was used in the last 10 (unused guesses go after 2).
 - When something was missing, a banner asks for a relaunch: close Polyglot completely (app switcher), open it
   through StikDebug again. An install that hit it continues by itself after the relaunch.
-- Expected relaunches: 1 to 3 the first time for each install or toolchain (Mac CI from an empty plan, where
-  every step is a launch of its own: Debian setup 1, build tools 1-3, the JDK 1-3, Rust 1, then the first
-  `cargo clippy` 2 and the first maven test 1-2). In the app one launch covers many steps, so fewer. More than 3
-  for one thing is a bug: the lxl log (Settings) and `Application Support/Linux/lxl-plan.txt` say what was
-  missing.
+- Expected relaunches (from the Mac e2e in session mode, 2026-12-26, where steps share launches as in the app):
+  setting up Debian 1 (the first launch has no plan at all), base tools 0, Java 1 (its first code cache; the
+  JDK's step runs again by itself after it and switches from Zero to the JIT), Rust 1 (with the build tools:
+  their new programs are prepared together), and maybe 1 at the first `cargo test` that links two programs at
+  once (a second copy of clang's libraries, learned then). More than 2 for one thing is a bug: the lxl log
+  (Settings) and `Application Support/Linux/lxl-plan.txt` say what was missing.
+- Settings → Memory: what the app uses and what iOS allows it more. Prepared code memory counts in full (every
+  page is touched); with Rust, Java and the build tools in use the plan prepares about 1 GB of it (1073 MB at
+  the last launch of the Mac run, "Prepared at launch"). Not measured on the iPad yet. If iOS ends Polyglot
+  during a build, these two numbers are the first thing to report.
 - A crash with SIGTRAP (signal 5) at `brk` must not happen any more: after the launch lxl never asks the
   debugger. If it does, that is a bug.
 

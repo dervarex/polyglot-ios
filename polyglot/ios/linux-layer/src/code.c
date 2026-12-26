@@ -2310,7 +2310,8 @@ int code_plan_prepare(const char *path, char *msg, size_t msgsz) {
     uint64_t ak[3];
     int apt_known = 0;
     if (path_key("/usr/bin/apt-get", ak))
-        for (int i = 0; i < ne && !apt_known; i++) apt_known = e[i].keyed && !memcmp(e[i].key, ak, sizeof ak);
+        for (int i = 0; i < ne && !apt_known; i++)   /* (ran: an unused guess is saved as last used PLAN_KEEP ago) */
+            apt_known = e[i].keyed && !memcmp(e[i].key, ak, sizeof ak) && e[i].last > launch_no - PLAN_KEEP;
     if ((nkeyed < 40 || !apt_known) && want_l) base_wants(e, ne, want_l, guess_l, &nw);
     if (want_l) plan_hints(e, ne, want_l, guess_l, &nw);
     for (int i = 0; i < nw && ne < NSPAN; i++)   /* (one more span each, also for a file that has one) */
