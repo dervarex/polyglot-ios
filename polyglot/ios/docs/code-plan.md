@@ -87,7 +87,12 @@ cannot be prepared by a script that has already detached."
      prepares them too, and drops them after 2 launches if nothing ran them. That way an install whose new
      programs run during the same install (postinst scripts, the check after it) costs one relaunch, not one
      per program.
-5. **The app** shows "Relaunch Polyglot through StikDebug" when `lxl_missing() > 0`. An install that hit this
+5. **Hints** (`guest/code-hints.txt`, passed as `LXL_PLAN_HINTS`): what the plan would only learn from misses,
+   one relaunch each, written down ahead. `copies N <glob>` gives each matching file that the plan already has
+   (it ran, or it is new and wanted) N spans; `jit N <glob> <size> <off:len>...` reserves N code caches of that
+   size with those regions prepared, once the glob matches a file in the root. Globs are guest paths. The
+   values come from the Mac e2e's learned plan (`logs/lxl-plan.txt`); see "Hints" below.
+6. **The app** shows "Relaunch Polyglot through StikDebug" when `lxl_missing() > 0`. An install that hit this
    is kept in `pendingInstalls` and runs again after the relaunch (apt then has little to do).
 
 ## JVM code caches
@@ -102,6 +107,31 @@ recorded too.
 
 In this case the JDK's install script sees `java -version` fail and switches to Zero. The app keeps the install
 pending, though (something was missing during it). The rerun after the relaunch switches back to the server VM.
+
+## Hints
+
+Added 2026-12-26 after `e2e --plan --session --only rust,java` (steps sharing launches as in the app) needed
+8 relaunches from an empty plan: install base (OpenSSL needed by more apt helpers at once than the base list
+gave it copies), the JDK (its first code cache), maven test twice (the second JVM's code cache, then more of
+it), build tools (clang's libclang-cpp, new), Rust (rustc, new), clippy (a second librustc_driver) and
+cargo test (a second rustc). The new-file ones cannot be avoided (a file that is not there at launch has no
+layout to prepare); copies and code caches can, so `guest/code-hints.txt` lists them:
+
+| Hint | Why |
+| --- | --- |
+| `copies 4` libcrypto, libapt-pkg | apt runs http, store and gpgv/sqv side by side; the learned plan had 6 and 4 |
+| `copies 2` rustc, librustc_driver, rustc's LLVM | cargo runs 2 compilers at once (`CARGO_BUILD_JOBS=2`), clippy-driver next to rustc |
+| `copies 2` java, libjvm, the JDK's libraries | maven's JVM and surefire's for the tests |
+| `jit 2` 240 MB caches, once `polyglot-jit.sha256` is there | the same two JVMs; regions as learned on the Mac |
+
+A copy hint only multiplies files the plan has, so it costs nothing before a language is installed; its
+extra spans are guesses (gone after 2 launches unused, added again at the next launch while the file is in the
+plan). Code-cache hints are kept like learned `j` lines. `e2e --plan --no-hints` shows what the plan learns
+alone. The Mac and the iPad both have 16 KB pages, so sizes from the Mac fit the iPad (qemu runs differ).
+
+`CARGO_BUILD_JOBS=2` (app environment, `/etc/profile.d/00-polyglot.sh`, e2e): cargo would start one compiler
+per core (6 on the iPad), and each needs its own copy of librustc_driver and LLVM (about 120 MB of code
+memory) and its own memory.
 
 ## What cannot work after the detach
 
