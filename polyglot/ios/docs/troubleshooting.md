@@ -68,6 +68,13 @@ With `E2E_TIME_FACTOR=10` a hanging install waits up to 4 hours for lxl's thread
 
 ## Install / apt / dpkg
 
+**`dpkg: dependency problems prevent configuration of …`**, `Package … is not installed`, at the start of an install
+(iPad, 2026-12-26)
+An earlier install was cut off (a program that needed a relaunch, the app closed) after dpkg had unpacked some
+packages but not their dependencies. `apt_install` ran `dpkg --configure -a`, which fails on exactly that, and
+stopped, so every later install failed the same way. Now it runs `apt-get install -f` when the configure fails
+(fetches and installs the missing ones, then configures), and shows that as "finishing an install that was cut off".
+
 **`E: Release file for … InRelease is expired (invalid since …)`**, after `Hit:` lines (iPad, 2026-12-25)
 Debian's image ships apt lists of its build day (2026-12-17 here). The app's unpacker (`linux-layer/app/untar.c`)
 did not keep file times, so they had the time of unpacking; apt asks the server "changed since <the list's

@@ -13,15 +13,21 @@ apt_install() {
     > /etc/apt/preferences.d/polyglot-no-systemd
   # wait for another apt/dpkg (a second install, apt in the terminal) instead of failing on its lock
   [ -f /etc/apt/apt.conf.d/90polyglot-lock ] || echo 'DPkg::Lock::Timeout "900";' > /etc/apt/apt.conf.d/90polyglot-lock
-  # finish an install that was interrupted (e.g. the app was closed while installing)
-  dpkg --configure -a >/dev/null 2>&1 || dpkg --configure -a
-  apt-get install -y -f >/dev/null 2>&1 || true
   # (the lists' own times are the server's, often weeks old: a stamp of ours says when they were last updated)
   local fresh=1
   if [ -z "$(find /var/lib/apt/lists -maxdepth 1 -name '*Packages*' 2>/dev/null | head -1)" ] ||
      [ -z "$(find /var/lib/apt/lists -maxdepth 1 -name .polyglot-updated -mmin -1440 2>/dev/null)" ]; then
     apt_update
     fresh=0
+  fi
+  # finish an install that was cut off (the app closed, a program that needed a relaunch): configure what was
+  # unpacked, and fetch what that needs and was not unpacked yet. (dpkg --configure alone fails on the missing
+  # ones, and stopping there left every later install failing the same way.)
+  if dpkg --configure -a >/dev/null 2>&1; then
+    apt-get install -y -f >/dev/null 2>&1 || true
+  else
+    echo "==> finishing an install that was cut off"
+    apt-get install -y -f
   fi
   local log=/tmp/polyglot-apt-install.log rc
   apt-get install -y --no-install-recommends "$@" 2>&1 | tee "$log" && return 0
