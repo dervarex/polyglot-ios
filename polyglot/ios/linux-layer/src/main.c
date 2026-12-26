@@ -3,9 +3,13 @@
  * this process, patches their system calls and starts it like the Linux kernel would.
  * lxl_run() does the same as a library call (the iPad app): one program at a time, on its own threads; when
  * it ends, its memory is given back and the next one can run. Build with -DLXL_NO_MAIN for that. */
+#ifndef __APPLE__
+#define _GNU_SOURCE   /* dladdr's Dl_info (glibc) */
+#endif
 #include "lxl.h"
 #include "linux_abi.h"
 #include "elf64.h"
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -67,8 +71,26 @@ _Noreturn void lxl_die(const char *fmt, ...) {   /* ends the program (only the p
 static void where(const char *label, uint64_t a) {
     uint64_t off;
     const char *o = code_object_of(a, &off);
+    Dl_info di;
     if (o) lxl_log("  %s = %#llx (%s+%#llx)", label, (unsigned long long)a, o, (unsigned long long)off);
-    else lxl_log("  %s = %#llx", label, (unsigned long long)a);
+    else if (a && dladdr((void *)(uintptr_t)a, &di) && di.dli_fname) {   /* the host's code (lxl, the system's libraries) */
+        const char *b = strrchr(di.dli_fname, '/');
+        b = b ? b + 1 : di.dli_fname;
+        if (di.dli_sname && di.dli_saddr)
+            lxl_log("  %s = %#llx (host %s: %s+%#llx)", label, (unsigned long long)a, b, di.dli_sname,
+                    (unsigned long long)(a - (uint64_t)(uintptr_t)di.dli_saddr));
+        else
+            lxl_log("  %s = %#llx (host %s+%#llx)", label, (unsigned long long)a, b,
+                    (unsigned long long)(a - (uint64_t)(uintptr_t)di.dli_fbase));
+    } else lxl_log("  %s = %#llx", label, (unsigned long long)a);
+}
+
+/* n bytes at a, if they can be read (through a pipe: unreadable memory is EFAULT, not a second crash) */
+static int peek(uint64_t a, void *out, size_t n) {
+    static int pfd[2] = { -1, -1 };
+    if (pfd[0] < 0 && pipe(pfd) != 0) { pfd[0] = -1; return 0; }
+    if (write(pfd[1], (const void *)(uintptr_t)a, n) != (ssize_t)n) return 0;
+    return read(pfd[0], out, n) == (ssize_t)n;
 }
 
 void lxl_crash_report(int sig, uint64_t addr, uint64_t pc, uint64_t lr, uint64_t sp, const uint64_t *x, const char *how) {
@@ -87,6 +109,17 @@ void lxl_crash_report(int sig, uint64_t addr, uint64_t pc, uint64_t lr, uint64_t
         lxl_log("  instruction at pc: %08x", insn);
     }
     code_log_stub(pc);
+    /* the callers, by the frame records x29 points to (host code always keeps them; a program's code may not) */
+    uint64_t fp = x[29];
+    for (int i = 0; i < 12 && fp && !(fp & 15); i++) {
+        uint64_t rec[2];
+        if (!peek(fp, rec, sizeof rec) || !rec[1]) break;
+        char label[16];
+        snprintf(label, sizeof label, "#%d", i + 1);
+        where(label, rec[1] & 0x0000ffffffffffffull);   /* (pointer authentication bits off) */
+        if (rec[0] <= fp) break;
+        fp = rec[0];
+    }
     for (int i = 0; i < 29; i += 4)
         lxl_log("  x%-2d %016llx %016llx %016llx %016llx", i, (unsigned long long)x[i],
                 (unsigned long long)(i + 1 < 29 ? x[i + 1] : 0), (unsigned long long)(i + 2 < 29 ? x[i + 2] : 0),

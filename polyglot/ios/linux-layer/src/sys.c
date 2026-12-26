@@ -667,6 +667,9 @@ static long sys_munmap(uint64_t a, uint64_t len) {
         uint64_t holes[32][2];
         int n = jit_unmap(a, a + l, holes, 32, 1);
         for (int i = 0; i < n; i++) sys_munmap(holes[i][0], holes[i][1] - holes[i][0]);
+        /* (the JIT memory there is unmapped too, but with the debugger's regions, which stay: no longer the program's,
+         * or the host could reuse it, e.g. for a thread's stack, which the program's end would then unmap) */
+        if (!code_txm() || getenv("LXL_FAKE_TXM")) mem_untrack(a, a + l);
         return 0;
     }
     jit_trim_reservations(a, a + l);

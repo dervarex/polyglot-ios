@@ -513,6 +513,11 @@ def main():
             continue
         code, out, _ = lx.run(f"version {lid}", spec.get("version", "true"))
         print(f"{spec['name']}: {' | '.join(out.strip().splitlines()[:3])}")
+        if lid == "java" and "stress" in a.only.split(","):   # (--only java,stress: JVMs side by side, as maven runs them)
+            code, out, dt = lx.run("java stress", "for i in $(seq 8); do java -version 2>&1 | tail -1 & java -version 2>&1 | tail -1 & wait; done",
+                                   timeout=900)
+            n = out.count("64-Bit")
+            result("java stress: 8 x 2 JVMs at once", code == 0 and n == 16, f"{dt:.0f}s, {n} of 16 started")
         for tpl in spec.get("templates", []):
             name = f"{lid}-{tpl['id']}".replace("-", "_") if lid in ("rust",) else f"{lid}-{tpl['id']}"
             pdir, t = create_project(spec, tpl, root, name)
