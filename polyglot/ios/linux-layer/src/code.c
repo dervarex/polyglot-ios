@@ -2169,11 +2169,14 @@ static void base_wants(const struct pent *e, int ne, char (*want_l)[256], char *
 }
 
 /* Hints (LXL_PLAN_HINTS: a file the app ships): what a plan otherwise learns only from misses, one relaunch each.
- *   copies N <glob>                      each file of the root matching it that the plan has (it ran, or it is
- *                                        new and wanted): N spans (cargo runs rustc twice at once, rustc and
- *                                        clippy-driver share librustc_driver, apt runs its helpers side by side)
- *   jit N <glob> <size> <off:len>...     once a file matches: N code caches of size bytes reserved, with these
- *                                        regions prepared (a JVM, and maven's second one for the tests)
+ *   copies N <glob>                      each matching file that is new to the plan (wanted, no span yet): N
+ *                                        spans, the extra ones as guesses (cargo runs rustc twice at once,
+ *                                        clippy-driver shares librustc_driver, apt runs its helpers side by side).
+ *                                        A file the plan knows keeps what it learned: every prepared page counts
+ *                                        in the app's memory, so copies stay only while they are used.
+ *   jit N <glob> <size> <off:len>...     while a matching file is in the plan (it ran lately, or it is new): N
+ *                                        code caches of size bytes reserved, with these regions prepared (a JVM,
+ *                                        and maven's second one for the tests)
  * Globs are guest paths. Lines starting with # are comments. */
 static void plan_hints(const struct pent *e, int ne, char (*want_l)[256], char *guess_l, int *nw) {
     const char *file = getenv("LXL_PLAN_HINTS");
@@ -2192,9 +2195,17 @@ static void plan_hints(const struct pent *e, int ne, char (*want_l)[256], char *
         if (glob(hp, GLOB_NOSORT, NULL, &g) != 0) continue;
         if (!strcmp(kind, "jit")) {
             unsigned long long size = 0;
-            int m = 0;
+            int m = 0, inplan = 0;
             char regs[512];
-            if (g.gl_pathc && sscanf(line + used, " %llu %n", &size, &m) == 1 && size)
+            for (size_t i = 0; i < g.gl_pathc && !inplan; i++) {
+                char gp[256];
+                uint64_t k[3], k2[3];
+                path_guest_of_host(g.gl_pathv[i], gp, sizeof gp);
+                if (!path_key(gp, k)) continue;
+                for (int j = 0; j < ne && !inplan; j++) inplan = e[j].keyed && !memcmp(e[j].key, k, sizeof k);
+                for (int j = 0; j < *nw && !inplan; j++) inplan = path_key(want_l[j], k2) && !memcmp(k2, k, sizeof k);
+            }
+            if (inplan && sscanf(line + used, " %llu %n", &size, &m) == 1 && size)
                 for (int have = jit_plan_count(size); have < n; have++) {   /* (as a j line of the plan) */
                     const char *r = line + used + m;
                     int k = 0;
@@ -2209,8 +2220,9 @@ static void plan_hints(const struct pent *e, int ne, char (*want_l)[256], char *
                 uint64_t k[3], k2[3];
                 path_guest_of_host(g.gl_pathv[i], gp, sizeof gp);
                 if (!path_key(gp, k)) continue;
-                int have = 0;
-                for (int j = 0; j < ne; j++) have += e[j].keyed && !memcmp(e[j].key, k, sizeof k);
+                int have = 0, known = 0;
+                for (int j = 0; j < ne && !known; j++) known = e[j].keyed && !memcmp(e[j].key, k, sizeof k);
+                if (known) continue;
                 for (int j = 0; j < *nw; j++) have += path_key(want_l[j], k2) && !memcmp(k2, k, sizeof k);
                 for (; have && have < n && *nw < 512; have++, added++) {   /* (as guesses: gone after 2 launches unused) */
                     guess_l[*nw] = 1;

@@ -131,9 +131,18 @@ layout to prepare); copies and code caches can, so `guest/code-hints.txt` lists 
 | `copies 2` java, libjvm, the JDK's libraries | maven's JVM and surefire's for the tests |
 | `jit 2` 240 MB caches, once `polyglot-jit.sha256` is there | the same two JVMs; regions as learned on the Mac |
 
-A copy hint only multiplies files the plan has, so it costs nothing before a language is installed; its
-extra spans are guesses (gone after 2 launches unused, added again at the next launch while the file is in the
-plan). Code-cache hints are kept like learned `j` lines. `e2e --plan --no-hints` shows what the plan learns
+Every prepared page counts in the app's memory footprint (knowledge/apple/ios-jit.md), so hints are only for
+what is new: a copy hint applies to files new to the plan (wanted, no span yet), its extra spans are guesses
+(gone after 2 launches unused), and a file the plan knows keeps the copies it learned (kept while used). A
+code-cache hint applies while the JIT build's libjvm.so is in the plan (Java ran in the last 10 launches, or it
+is new). A first version (11c07c4) gave known files their copies at every launch: the Mac run then prepared
+1179 MB at its last launch. Not hinted: a second copy of clang's libclang-cpp and LLVM (cargo test linked two
+programs at once once): 175 MB at every launch, for one relaunch saved.
+
+Result (Mac, `--plan --session --only rust,java`, all 21 steps pass): 8 relaunches without hints (run
+51934143955), 5 with the first version (51936382377): install base (dpkg-deb: an e2e artifact, the setup and the
+install shared a launch, fixed in the e2e), the JDK (its first code cache: unavoidable), build tools (clang,
+new), Rust (rustc, new), cargo test (clang's second copy, see above). `e2e --plan --no-hints` shows what the plan learns
 alone. The Mac and the iPad both have 16 KB pages, so sizes from the Mac fit the iPad (qemu runs differ).
 
 `CARGO_BUILD_JOBS=2` (app environment, `/etc/profile.d/00-polyglot.sh`, e2e): cargo would start one compiler

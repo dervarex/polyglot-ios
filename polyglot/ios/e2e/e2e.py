@@ -22,7 +22,18 @@ ENV = ["HOME=/root", "USER=root", "LOGNAME=root", "SHELL=/bin/bash", "LANG=C.UTF
 failed = []
 LOGS = None   # folder for every step's whole output (--logs)
 PLAN = None        # --plan: the code plan file
-RELAUNCHES = []    # --plan: steps that ran again after a "relaunch"
+RELAUNCHES = []    # --plan: steps that ran again after a "relaunch", with what was missing
+
+
+def relaunch_reason(out):
+    """What lxl found missing in a step's output (the first such line), short"""
+    for line in out.splitlines():
+        m = re.search(r"lxl: (\S+) needs (code memory|more stub memory)", line)
+        if m:
+            return os.path.basename(m.group(1)) + (" stubs" if "stub" in m.group(2) else "")
+        if "lxl: " in line and "not prepared at launch" in line:
+            return "JIT memory" if "JIT" in line else "write+exec memory"
+    return "?"
 SESSION = False    # --session: steps share launches as in the app (one lxl process runs step after step)
 LAUNCHES = 0       # --session: lxl processes ("app launches") started
 # step time limits are for the Mac (native arm64); under qemu everything is ~10x slower: E2E_TIME_FACTOR=10
@@ -275,7 +286,7 @@ done
         #        puts the JIT VM first again)
         while PLAN and (code != 0 or install) and "relaunch through StikDebug" in out and n < 3:
             n += 1
-            RELAUNCHES.append(name)
+            RELAUNCHES.append(f"{name} [{relaunch_reason(out)}]")
             if SESSION:
                 self.end_session()   # (the next step starts a new launch; that one removes failed cargo probes)
             self.forget_failed_cargo_probes()
@@ -455,6 +466,9 @@ def main():
         if code == 0 and "setup done" in out:
             break
     result("setup", code == 0 and "setup done" in out, f"{dt:.0f}s")
+    if SESSION:   # (as the app: Debian is set up in a launch of its own, and the next launch's plan has setup.sh's
+        #          programs, e.g. its dpkg-deb; sharing the launch, base's install missed that dpkg-deb)
+        lx.end_session()
     if failed:   # every install needs it (without the dpkg-deb replacement apt hangs): nothing more to learn
         print("\nsetup failed: stopping here")
         return 1
