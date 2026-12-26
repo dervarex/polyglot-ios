@@ -88,8 +88,11 @@ end=$((SECONDS + ${SELFTEST_MINUTES:-75} * 60))
 while [ $SECONDS -lt $end ]; do
     sleep 15
     [ -f "$R" ] || continue
-    n=$(grep -c '^RESULT' "$R" || true)
-    [ "$n" != "$last" ] && { grep '^RESULT' "$R" | tail -n +$((${last:-0} + 1)); last=$n; }
+    n=$(grep -c '^RESULT' "$R" || true)   # (no "a && b" here: under set -e a failing b ends the script)
+    if [ "$n" != "$last" ]; then
+        grep '^RESULT' "$R" | tail -n +$((${last:-0} + 1)) || true
+        last=$n
+    fi
     if [ -z "$reopened" ] && [ "$n" -ge 4 ]; then   # (closed in the middle of a step: it has to go on with that step)
         xcrun simctl io "$DEV" screenshot "$OUT/shots/selftest-running.png" >/dev/null || true
         xcrun simctl terminate "$DEV" com.dervarex.polyglot || true
@@ -98,7 +101,7 @@ while [ $SECONDS -lt $end ]; do
         reopened=1
         echo "(closed Polyglot after $n results and opened it again)"
     fi
-    grep -q '^started .*, finished' "$R" && break
+    if grep -q '^started .*, finished' "$R"; then break; fi
 done
 cp "$R" "$OUT/selftest-report.txt" 2>/dev/null || echo "no report" > "$OUT/selftest-report.txt"
 cp "$DOCS/lxl.log" "$OUT/selftest-lxl.log" 2>/dev/null || true
