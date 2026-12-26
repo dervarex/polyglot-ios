@@ -41,6 +41,7 @@ final class AppModel {
 
     static let jitProbeKey = "jitProbeRunning"
     static let pendingKey = "pendingInstalls"   // installs that stopped for a relaunch: they go on after it
+    static let againKey = "relaunchSteps"       // languages whose install steps run again after the relaunch
 
     init(demo: Bool) {
         self.demo = demo
@@ -133,10 +134,20 @@ final class AppModel {
         set { UserDefaults.standard.set(newValue, forKey: AppModel.pendingKey) }
     }
 
-    /// Installs a relaunch stopped: started again once Debian is ready.
+    private var relaunchSteps: [String] {
+        get { UserDefaults.standard.stringArray(forKey: AppModel.againKey) ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: AppModel.againKey) }
+    }
+
+    /// Installs a relaunch stopped: started again once Debian is ready (also when they check out as installed: a
+    /// step that found code memory missing runs again, e.g. the JDK's, which then switches from Zero to its JIT).
     private func resumePending() {
-        for id in pending where installed[id] != true && languages[id] != nil { install(id) }
-        pending = pending.filter { installed[$0] != true && installing.contains($0) }
+        let again = Set(relaunchSteps)
+        func stopped(_ id: String) -> Bool {
+            installed[id] != true || languages.withDependencies(id).contains { again.contains($0.id) }
+        }
+        for id in pending where languages[id] != nil && stopped(id) { install(id) }
+        pending = pending.filter { installing.contains($0) }
     }
 
     /// Asks lxl for executable memory. The debugger's way can end the app when StikDebug's script is missing:
@@ -195,12 +206,15 @@ final class AppModel {
         // apt prints a lot: the page showing the log is updated a few times a second, not for every piece
         let batch = OutputBatch { text in
             var log = (self.installLog[id] ?? "") + text
-            if log.count > 400_000 { log = String(log.suffix(300_000)) }
+            if log.utf8.count > 400_000 { log = String(log.suffix(300_000)) }   // (utf8.count: no walk over the text)
             self.installLog[id] = log
         }
         let missingBefore = linux?.missingCode ?? 0
+        let again = Set(relaunchSteps)
         Task {
-            let ok = await toolchains.install(id) { text in batch.add(text) }
+            let res = await toolchains.install(id, again: again) { text in batch.add(text) }
+            let ok = res.ok
+            relaunchSteps = relaunchSteps.filter { !res.done.contains($0) } + res.relaunch.filter { !relaunchSteps.contains($0) }
             batch.flushNow()
             installing.remove(id)
             versions[id] = nil

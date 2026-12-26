@@ -64,28 +64,54 @@ final class Toolchains {
         "cd \(Paths.guestLanguages)/\(l.id) && POLYGLOT_LANG=\(l.id) bash -c 'set -euo pipefail; . /opt/polyglot/lib.sh; . /opt/polyglot/ios-lib.sh; . ./\(name)'"
     }
 
-    /// Installs `id` and what it needs that is missing. true when it checks as installed afterwards.
-    func install(_ id: String, force: Bool = false, onOutput: @escaping (String) -> Void) async -> Bool {
+    struct InstallResult {
+        var ok = false
+        /// languages whose install or check found code memory missing (not prepared at launch): their steps run
+        /// again after the relaunch, also if their check passes then (the JDK checks out with Zero, the
+        /// interpreter it falls back to when its JIT memory is missing)
+        var relaunch: [String] = []
+        /// languages whose steps ran through without that
+        var done: [String] = []
+    }
+
+    /// Installs `id` and what it needs that is missing, and runs the steps of those in `again` (stopped by a
+    /// relaunch last time) once more. ok when it checks as installed afterwards.
+    /// A check that fails only because code memory was missing does not stop the rest: the install's new programs
+    /// are prepared at the next launch all together (build tools and Rust: one relaunch, not two).
+    func install(_ id: String, force: Bool = false, again: Set<String> = [], onOutput: @escaping (String) -> Void) async -> InstallResult {
         await installLock.run(waiting: { onOutput("==> Waiting for the other install to finish\n") }) {
             var state = await status()
+            var res = InstallResult()
             for l in languages.withDependencies(id) {
-                if state[l.id] == true && !(force && l.id == id) { continue }
-                guard l.spec.isSupported else { onOutput("==> \(l.name) is not available on iPad\n"); return false }
+                if state[l.id] == true && !(force && l.id == id) && !again.contains(l.id) { continue }
+                let before = linux.missingCode
+                guard l.spec.isSupported else { onOutput("==> \(l.name) is not available on iPad\n"); return res }
                 onOutput("==> Installing \(l.name)\n")
-                do { try sync(l) } catch { onOutput("==> \(l.name): \(error.localizedDescription)\n"); return false }
+                do { try sync(l) } catch { onOutput("==> \(l.name): \(error.localizedDescription)\n"); return res }
                 let r = await linux.exec(script(l, l.spec.installScript), cwd: "\(Paths.guestLanguages)/\(l.id)", env: [:], timeout: nil, onOutput: onOutput)
                 if !r.ok {
                     if r.code == -1, !r.output.isEmpty, r.output.count < 300 { onOutput(r.output + "\n") }   // (did not start)
                     onOutput("==> \(l.name): install script failed (exit \(r.code)\(r.code == 133 ? ": a program got SIGTRAP, see Settings → lxl log" : ""))\n")
-                    return false
+                    if linux.missingCode > before { res.relaunch.append(l.id) }
+                    return res
                 }
-                if !(await linux.exec(l.spec.check, timeout: 120).ok) {
-                    onOutput("==> \(l.name): installed, but its check still fails: \(l.spec.check)\n"); return false
+                let checked = await linux.exec(l.spec.check, timeout: 120).ok
+                if linux.missingCode > before {
+                    res.relaunch.append(l.id)
+                    if !checked {
+                        onOutput("==> \(l.name): installed; it runs once Polyglot is opened again through StikDebug (code memory)\n")
+                        state = await status()
+                        continue
+                    }
+                } else { res.done.append(l.id) }
+                if !checked {
+                    onOutput("==> \(l.name): installed, but its check still fails: \(l.spec.check)\n"); return res
                 }
                 onOutput("==> \(l.name) ready\n")
                 state = await status()
             }
-            return true
+            res.ok = res.relaunch.isEmpty || state[id] == true
+            return res
         }
     }
 

@@ -4,4 +4,5 @@
 apt_install clang make pkg-config libc6-dev
 for n in cc gcc; do ln -sf /usr/bin/clang "/usr/local/bin/$n"; done
 for n in c++ g++; do ln -sf /usr/bin/clang++ "/usr/local/bin/$n"; done
-clang --version | head -1
+# (clang is not run here: on iOS its code memory is prepared at the next launch, together with what the
+# install that needs it brings, e.g. Rust; the check runs it)

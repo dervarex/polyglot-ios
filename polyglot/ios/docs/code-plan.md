@@ -93,7 +93,11 @@ cannot be prepared by a script that has already detached."
    size with those regions prepared, once the glob matches a file in the root. Globs are guest paths. The
    values come from the Mac e2e's learned plan (`logs/lxl-plan.txt`); see "Hints" below.
 6. **The app** shows "Relaunch Polyglot through StikDebug" when `lxl_missing() > 0`. An install that hit this
-   is kept in `pendingInstalls` and runs again after the relaunch (apt then has little to do).
+   is kept in `pendingInstalls` and runs again after the relaunch (apt then has little to do). The languages
+   whose install script or check found code memory missing are kept in `relaunchSteps`; their steps run again
+   after the relaunch even if their check passes by then (`Toolchains.install(again:)`). A check that fails only
+   for that does not stop the chain: build tools, then Rust, then one relaunch for the new programs of both
+   (until 2026-12-26 each stopped the chain: two relaunches, and the build tools' install ran clang itself).
 
 ## JVM code caches
 
@@ -107,6 +111,9 @@ recorded too.
 
 In this case the JDK's install script sees `java -version` fail and switches to Zero. The app keeps the install
 pending, though (something was missing during it). The rerun after the relaunch switches back to the server VM.
+Until 2026-12-26 that rerun did not happen in the app: it only resumed installs whose check failed, and the
+JDK's check accepts Zero, so Java stayed on the interpreter. Now the JDK is in `relaunchSteps` and its step runs
+again; with the code-cache hint (`jit 2 ...polyglot-jit.sha256`) the JIT memory is there in that launch.
 
 ## Hints
 
