@@ -522,9 +522,52 @@ static void span_take(struct span *s, size_t img) {
     plan_dirty = 1;
 }
 
+/* LXL_TEST_FAIL_PLACE / LXL_TEST_FAIL_REGION=1,5: those calls of a launch's preparation fail (counted from 1), to
+ * test that it goes on past failures and keeps what it could not make in the plan (test/plan.sh) */
+static int place_calls, region_calls;
+static int test_fail(const char *name, int *calls) {
+    const char *e = getenv(name);
+    if (!e) return 0;
+    int k = ++*calls;
+    for (const char *q = e; *q;) {
+        char *end;
+        long v = strtol(q, &end, 10);
+        if (end == q) break;
+        if (v == k) return 1;
+        q = *end == ',' ? end + 1 : end;
+    }
+    return 0;
+}
+
 /* total bytes at a place the system picks, such that lo + img is a multiple of align (no-access) */
 static uint8_t *place(size_t total, size_t img, size_t align) {
+    if (test_fail("LXL_TEST_FAIL_PLACE", &place_calls)) {
+        lxl_log("(test) no place for %zu MB", total >> 20);
+        errno = ENOMEM;
+        return NULL;
+    }
     uint8_t *m = mmap(NULL, total + align, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+#ifdef __APPLE__
+    /* (code above 64 GB faults on the iPad, and the system may offer that for a big request while there is room
+     * further down: ask from low addresses up, the kernel takes the first hole at or above a hint) */
+    if (m != MAP_FAILED && (uint64_t)(uintptr_t)m + total + align > CODE_HIGH && !getenv("LXL_ALLOW_HIGH")) {
+        uint8_t *offered = m;
+        munmap(m, total + align);
+        m = MAP_FAILED;
+        for (uint64_t h = 0x100000000ull; m == MAP_FAILED && h + total + align <= CODE_HIGH; h += 0x80000000ull) {
+            void *t = mmap((void *)(uintptr_t)h, total + align, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (t == MAP_FAILED) continue;
+            if ((uint64_t)(uintptr_t)t + total + align <= CODE_HIGH) m = t;
+            else munmap(t, total + align);
+        }
+        if (m == MAP_FAILED) {
+            lxl_log("no room for %zu MB of code below 64 GB (the system offered %p; code up there faulted on the iPad)",
+                    total >> 20, offered);
+            errno = ENOMEM;
+            return NULL;
+        }
+    }
+#endif
     if (m == MAP_FAILED) return NULL;
     uint8_t *lo = (uint8_t *)(uintptr_t)(round_up((uint64_t)(uintptr_t)m + img, align) - img);
     if (lo > m) munmap(m, (size_t)(lo - m));
@@ -2066,6 +2109,11 @@ static char *span_line(const struct span *s) {
 }
 static char *kept[256];   /* plan lines of spans that another file was fitted into */
 static int nkept;
+/* plan lines of spans this launch's preparation could not make (no address space, or the debugger did not make a
+ * region): saved as they were, or one failure would make the next launch forget them (the iPad, 2026-12-27: one
+ * launch prepared nothing, and the next one only what that launch had missed) */
+static struct carried { uint64_t key[3]; char *line; } *carried;
+static int ncarried;
 static void keep_entry(const struct span *s) {
     char *l = nkept < 256 ? span_line(s) : NULL;
     if (l) kept[nkept++] = l;
@@ -2105,6 +2153,12 @@ void code_plan_save(int force) {
         if (l) { fputs(l, f); free(l); }
     }
     for (int i = 0; i < nkept; i++) fputs(kept[i], f);
+    for (int i = 0; i < ncarried; i++) {   /* (not if the file got a span of its own after all) */
+        int dup = 0;
+        for (int k = 0; k < nspans && !dup && carried[i].key[0] != ~0ull; k++)
+            dup = spans[k].used && !memcmp(spans[k].key, carried[i].key, sizeof carried[i].key);
+        if (!dup) fputs(carried[i].line, f);
+    }
     for (int i = 0; i < nwanted; i++) fprintf(f, "w\t%s\n", wanted[i]);
     guess_new();
     for (int i = 0; i < nguessed; i++) fprintf(f, "n\t%s\n", guessed[i]);
@@ -2123,6 +2177,19 @@ struct pent {   /* a span to prepare */
     char path[256];
     uint8_t *lo;
 };
+
+/* an entry's plan line, as the plan file has it (malloc'ed) */
+static char *pent_line(const struct pent *p) {
+    char *b = malloc(16384);
+    if (!b) return NULL;
+    int w = snprintf(b, 16384, "s %d %llu %llu %llu %llu %zu %zu %zu %zu %zu %zu %d", p->last, (unsigned long long)p->key[1],
+                     (unsigned long long)p->key[2], (unsigned long long)p->area, (unsigned long long)p->img, p->len, p->align,
+                     p->pool_lo, p->pool_hi, p->used_lo, p->used_hi, p->n);
+    for (int k = 0; k < p->n && w < 16000; k++)
+        w += snprintf(b + w, 16384 - w, " %llx:%llx", (unsigned long long)p->r[k][0], (unsigned long long)p->r[k][1]);
+    snprintf(b + w, 16384 - w, "\t%s\n", p->keyed ? p->path : "");
+    return b;
+}
 
 static size_t seed_pool(uint64_t code) {   /* stubs: about 1-2% of the code; each pool takes 1/32 (both: 6%) */
     return round_up(code / 32 < SPAN_ALIGN ? SPAN_ALIGN : code / 32, SPAN_ALIGN);
@@ -2311,10 +2378,13 @@ int code_plan_prepare(const char *path, char *msg, size_t msgsz) {
     if (msg && msgsz) msg[0] = 0;
     if (!txm) return 0;
     if (!lxl_page) lxl_page = (size_t)getpagesize();   /* (also before a session: the first launch has no Linux root yet) */
+    place_calls = region_calls = 0;
+    for (int i = 0; i < ncarried; i++) free(carried[i].line);
+    ncarried = 0;
     struct pent *e = calloc(NSPAN, sizeof *e);
     char *line = malloc(16384);
     if (!e || !line) { free(e); free(line); return -1; }
-    int ne = 0, bad = 0;
+    int ne = 0, bad = 0, no_place = 0;
     long old = 0;
     FILE *f = fopen(path, "r");
     char (*want_l)[256] = calloc(512, sizeof *want_l);
@@ -2443,33 +2513,48 @@ int code_plan_prepare(const char *path, char *msg, size_t msgsz) {
     for (int i = 0; i < ne && rg; i++) {
         struct pent *p = &e[i];
         if (cur && p->align <= SPAN_ALIGN && !(p->img % SPAN_ALIGN) && !(p->pool_lo % SPAN_ALIGN)) { p->lo = cur; cur += p->total; }
-        else if (!(p->lo = place(p->total, p->pool_lo + p->img, p->align))) { bad = 1; continue; }
+        else if (!(p->lo = place(p->total, p->pool_lo + p->img, p->align))) { no_place++; continue; }   /* (the rest go on) */
         uint64_t lo = (uint64_t)(uintptr_t)p->lo, a0 = lo + p->pool_lo;
         rg[nr][0] = lo; rg[nr][1] = a0; nr++;
         for (int k = 0; k < p->n; k++)
             if (p->r[k][0] + p->r[k][1] <= p->area) { rg[nr][0] = a0 + p->r[k][0]; rg[nr][1] = a0 + p->r[k][0] + p->r[k][1]; nr++; }
         rg[nr][0] = lo + p->total - p->pool_hi; rg[nr][1] = lo + p->total; nr++;
     }
-    int regions = 0;
+    int regions = 0, no_region = 0, nspan = 0, nfile = 0, not_made = 0;
+    uint64_t made = 0, lost = 0;
     if (rg) {
         qsort(rg, (size_t)nr, sizeof *rg, by_start);
         lk();
-        for (int i = 0; i < nr && !bad; ) {
+        /* (a region the debugger did not make does not stop the others: region() asks nothing once it is gone) */
+        for (int i = 0; i < nr; ) {
             uint64_t lo = rg[i][0], hi = rg[i][1];
             int j = i + 1;
             while (j < nr && rg[j][0] <= hi) { if (rg[j][1] > hi) hi = rg[j][1]; j++; }
-            if (!arena_new((uint8_t *)(uintptr_t)lo, (size_t)(hi - lo))) bad = 1;
+            if (test_fail("LXL_TEST_FAIL_REGION", &region_calls) || !arena_new((uint8_t *)(uintptr_t)lo, (size_t)(hi - lo))) no_region++;
             else regions++;
             i = j;
         }
-        /* the spans whose code memory is all there */
+        /* the spans whose code memory is all there; the others stay in the plan as they were */
         for (int i = 0; i < ne; i++) {
             struct pent *p = &e[i];
-            if (!p->lo || nspans == NSPAN) continue;
-            uint8_t *a0 = p->lo + p->pool_lo;
-            int ok = arena_of(p->lo, p->pool_lo) && arena_of(p->lo + p->total - p->pool_hi, p->pool_hi);
+            uint64_t code = p->pool_lo + p->pool_hi;
+            for (int k = 0; k < p->n; k++) code += p->r[k][1];
+            int ok = p->lo && nspans < NSPAN;
+            uint8_t *a0 = ok ? p->lo + p->pool_lo : NULL;
+            ok = ok && arena_of(p->lo, p->pool_lo) && arena_of(p->lo + p->total - p->pool_hi, p->pool_hi);
             for (int k = 0; k < p->n && ok; k++) if (p->r[k][0] + p->r[k][1] <= p->area) ok = arena_of(a0 + p->r[k][0], p->r[k][1]) != NULL;
-            if (!ok) continue;
+            if (!ok) {
+                not_made++;
+                lost += code;
+                char *l = pent_line(p);
+                struct carried *c = l ? realloc(carried, (size_t)(ncarried + 1) * sizeof *carried) : NULL;
+                if (c) { carried = c; memcpy(c[ncarried].key, p->key, sizeof p->key); c[ncarried++].line = l; }
+                else free(l);
+                continue;
+            }
+            made += code;
+            nspan++;
+            nfile += p->keyed;
             struct span *s = &spans[nspans++];
             memset(s, 0, sizeof *s);
             memcpy(s->key, p->key, sizeof s->key);
@@ -2487,18 +2572,22 @@ int code_plan_prepare(const char *path, char *msg, size_t msgsz) {
         }
         ul();
     }
-    int nspan = 0, nfile = 0;
-    for (int i = 0; i < ne; i++) { nspan += e[i].lo != NULL; nfile += e[i].lo && e[i].keyed; }
     long jr = 0;
     uint64_t jb = 0;
-    if (!bad && jit_plan_prepare(&jr, &jb) != 0) bad = 1;
+    if (jit_plan_prepare(&jr, &jb) != 0) bad = 1;
+    if (not_made) bad = 1;
     plan_dirty = 1;
+    char why[320] = "";
+    if (not_made)
+        snprintf(why, sizeof why, "; %d spans (%llu MB) not made: %d without address space, %d regions the debugger did not make "
+                 "(kept in the plan)", not_made, (unsigned long long)(lost >> 20), no_place, no_region);
     lxl_log("prepared %llu MB of code memory in %d spans (%d for program files, the rest for new ones) and %llu MB in %ld "
-            "JIT regions: %d + %ld debugger regions, %.2f s%s", (unsigned long long)(sum >> 20), nspan, nfile,
-            (unsigned long long)(jb >> 20), jr, regions, jr, now_s() - t0, bad ? " (some could not be made)" : "");
+            "JIT regions: %d + %ld debugger regions, %.2f s%s%s", (unsigned long long)(made >> 20), nspan, nfile,
+            (unsigned long long)(jb >> 20), jr, regions, jr, now_s() - t0, why, bad && !not_made ? " (some JIT memory could not be made)" : "");
     if (msg && msgsz)
-        snprintf(msg, msgsz, "%llu MB for %d program files and new ones, %llu MB JIT, %.1f s", (unsigned long long)((sum + jb) >> 20),
-                 nfile, (unsigned long long)(jb >> 20), now_s() - t0);
+        snprintf(msg, msgsz, "%llu MB for %d program files and new ones, %llu MB JIT, %.1f s%s", (unsigned long long)((made + jb) >> 20),
+                 nfile, (unsigned long long)(jb >> 20), now_s() - t0,
+                 not_made ? "; NOT made: see the lxl log (\"prepared\")" : "");
     free(rg);
     free(e);
     free(line);

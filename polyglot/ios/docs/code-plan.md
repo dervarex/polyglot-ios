@@ -37,6 +37,13 @@ cannot be prepared by a script that has already detached."
    shown in Settings → "Prepared at launch" as "budget N MB of M MB free"), and at most 1024 spans (`NSPAN` in code.c; 512 until 2026-12-26, which
    a Mac run of every language reached; wanted spans beyond it are logged: "plan: N more spans wanted than …").
    Entries unused for 10 launches are dropped.
+   **When something cannot be made**, the rest still is: a span with no address space below 64 GB (`place()`
+   first asks the system, then from 4 GB up, because the iPad faulted on code above 64 GB), or a region the
+   debugger did not make. Such entries are written back to the plan as they were (`carried` in code.c), so the
+   next launch tries them again. The log line says so ("N spans (M MB) not made: …, kept in the plan"), and so
+   does Settings ("NOT made: see the lxl log"). Until 2026-12-27 one failed placement stopped every debugger
+   request: on the iPad a launch "prepared 1506 MB" in 0.9 s with 24 MB in use (nothing was made), its plan was
+   saved from what it had, and the next launch prepared only 304 MB (Settings → Self-Test report, build 39).
 3. **Then lxl lets the debugger go** (`lxl_detach`: `brk #0xf00d` with x16 = 0, which `universal.js` answers by
    detaching). From then on lxl never asks the debugger for anything (`region()` fails with ENOMEM, no `brk`).
    Code memory that is already prepared keeps working (CS_DEBUGGED stays set).
@@ -186,6 +193,11 @@ Measured under qemu (2026-12-25):
 - rustup's Rust 1.101 from an empty plan: launch 1 notes rustc and its libraries, launch 2 compiles but the linker
   (clang, a new program) is missing, launch 3 compiles, links and runs. 478 MB prepared then (rustc, LLVM,
   clang), 0.07 s under qemu.
+
+Failures while preparing can be imitated: `LXL_TEST_FAIL_PLACE=1,3` makes those `place()` calls of the
+preparation fail (call 1 is the block all 64 KB-aligned spans share; then every span is placed alone),
+`LXL_TEST_FAIL_REGION=5,6` those debugger regions. Under qemu (2026-12-27), with a 333-span plan: 2 spans not
+made, the other 331 made, programs ran, and the next launch had all 333 again.
 
 Bugs the Mac run found that qemu had hidden (fixed 2026-12-25):
 - An ELF file mapped whole at offset 0 counted as a library load. rustc maps dylibs like that to read their

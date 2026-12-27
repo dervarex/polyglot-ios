@@ -135,8 +135,8 @@ Mac run (51758688354) passed setup.
 
 `app/ci.sh` installs the simulator build and launches it as `-demo -screen <name>` in light and dark mode. It
 saves PNGs to `out/shots/` (artifact `polyglot-ios-app-out`). Screens: `run`, `terminal`, `problems`,
-`languages`, `new`, `git`, `settings`. Demo mode does not run lxl. To test lxl in the simulator, launch
-without `-demo` (lxl uses mprotect mode there). That has not been tried yet.
+`languages`, `new`, `git`, `settings`, `selftest`. Demo mode does not run lxl. Without `-demo` the real app runs
+in the simulator, with lxl in mprotect mode (no code plan) and real Debian: the self-test below does that.
 
 ## The self-test (Settings → Self-Test)
 
@@ -166,6 +166,9 @@ not the project list, actions through `Projects.command`/`script`):
   e2e's, relaunches, and for each failure the output lines that look like errors, its last 80 lines, and the
   last 200 lines of `lxl.log` that are not "program started" (`LXL_LOG_EXEC`) lines, then the last 15 of those.
   A step that hits its time limit is stopped after `pg_dump`, so the log ends with where every thread was.
+  A relaunch result names what lxl's log says was missing during the step (`needs code memory that was not
+  prepared`; programs themselves only say "failed to map segment"). Each launch line also lists the log's
+  preparation problems (spans not made, no room below 64 GB, the debugger refusing or gone).
 - Stop kills the running program (exec stops it when its task is cancelled) and keeps the results.
 - In the simulator (`app/ci.sh` with `SELFTEST=rust,java`, or `public/sync.sh --run app --selftest rust,java`)
   the real app is launched with `-selftest rust,java`. It sets up Debian and starts the test by itself, is
@@ -173,7 +176,8 @@ not the project list, actions through `Projects.command`/`script`):
   logs end up in the `polyglot-ios-app-out` artifact (`selftest-*`). Debian goes on a case-sensitive volume
   there (`Application Support/Linux` is a link to it): the simulator keeps app data on the Mac's case-insensitive
   APFS, and dpkg failed on perl-modules' files that differ only in case. The simulator has no code plan, so
-  relaunches for code memory are only tested on the iPad.
+  relaunches for code memory are only tested on the iPad. First green run: 52002912658 (Rust and Java, 23 of 23,
+  13 min, closed and opened again during `install rust`).
 - `-demo -screen selftest` shows the page with made-up results (screenshot `selftest-light.png`).
 
 ## LxlTest (kept for experiments)

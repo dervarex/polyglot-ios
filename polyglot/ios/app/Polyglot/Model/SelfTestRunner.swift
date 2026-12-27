@@ -162,13 +162,13 @@ final class SelfTestRunner {
                 state!.tries += 1
                 save()
                 current = step.name
-                let before = app.linux?.missingCode ?? 0
+                let before = app.linux?.missingCode ?? 0, mark = logSize()
                 let t0 = Date(), out = TextSink()
                 let (ok, detail) = await perform(step, out)
                 if Task.isCancelled { break }
                 let took = SelfTestRunner.duration(Date().timeIntervalSince(t0))
                 if (app.linux?.missingCode ?? 0) > before {
-                    let what = SelfTestRunner.missing(out.text)
+                    let what = missedInLog(since: mark) ?? SelfTestRunner.missing(out.text)
                     if state!.tries < SelfTestRunner.maxTries {
                         state!.relaunches.append("\(step.name) [\(what)]")
                         record(step.name, "relaunch", "\(took), code memory missing (\(what)): runs again after the relaunch", nil)
@@ -307,13 +307,12 @@ final class SelfTestRunner {
         }
         guard let proc else { out.add("the language server did not start\n"); return nil }
         let client = LspClient(input: proc.stdout, output: proc.stdin, settings: spec.settings) { out.add($0 + "\n") }
-        let t0 = Date()
         var caps: String?
         do {
             let res = try await client.initialize(rootPath: dir, options: spec.initializationOptions)
             let keys = (res["capabilities"]?.object?.keys).map(Array.init) ?? []
             let shown = ["completionProvider", "hoverProvider", "definitionProvider"].filter(keys.contains)
-            caps = String(format: "%.1f s, ", Date().timeIntervalSince(t0)) + (shown.isEmpty ? "\(keys.count) capabilities" : shown.joined(separator: ","))
+            caps = shown.isEmpty ? "\(keys.count) capabilities" : shown.joined(separator: ",")
         } catch {
             out.add("initialize: \(error.localizedDescription)\n")
         }
@@ -363,7 +362,43 @@ final class SelfTestRunner {
     private func launchLine() -> String {
         let n = (state?.launches.count ?? 0) + 1, l = app.linux
         let plan = (l?.detached ?? false) ? "prepared at launch: \(l?.planMessage ?? "")" : "no code plan (\(l?.jitMessage ?? ""))"
-        return "launch \(n) at \(SelfTestRunner.time(Date())): \(plan); memory: \(pg_footprint_mb()) MB in use, iOS allows \(pg_available_mb()) MB more"
+        var line = "launch \(n) at \(SelfTestRunner.time(Date())): \(plan); memory: \(pg_footprint_mb()) MB in use, iOS allows \(pg_available_mb()) MB more"
+        // what went wrong while preparing (lxl.log starts anew at each launch, and preparing is at its start)
+        let problems = logHead(2_000_000).filter { $0.range(of: SelfTestRunner.prepareTrouble, options: .regularExpression) != nil }
+        for p in problems.prefix(8) { line += "\n    " + p }
+        return line
+    }
+
+    static let prepareTrouble = #"not made|no room for|debugger answered|cannot make|debugger is gone|no writable alias|could not be made|^\S+ plan: |more than 2048"#
+
+    private func logSize() -> UInt64 {
+        guard let url = app.lxlLogFile, let h = try? FileHandle(forReadingFrom: url) else { return 0 }
+        defer { try? h.close() }
+        return (try? h.seekToEnd()) ?? 0
+    }
+
+    private func logHead(_ bytes: Int) -> [Substring] {
+        guard let url = app.lxlLogFile, let h = try? FileHandle(forReadingFrom: url) else { return [] }
+        defer { try? h.close() }
+        return String(decoding: (try? h.read(upToCount: bytes)) ?? Data(), as: UTF8.self).split(separator: "\n")
+    }
+
+    /// what lxl found missing while a step ran (its log names the file; the program itself only says "failed to map")
+    private func missedInLog(since mark: UInt64) -> String? {
+        guard let url = app.lxlLogFile, let h = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? h.close() }
+        let end = (try? h.seekToEnd()) ?? 0
+        try? h.seek(toOffset: max(mark, end > 4_000_000 ? end - 4_000_000 : 0))
+        var names: [String] = []
+        for line in String(decoding: (try? h.readToEnd()) ?? Data(), as: UTF8.self).split(separator: "\n") {
+            var name: String?
+            if let r = line.range(of: " needs code memory that was not prepared") {
+                name = (String(line[..<r.lowerBound].split(separator: " ").last ?? "") as NSString).lastPathComponent
+            } else if line.contains("JIT memory") && line.contains("not prepared at launch") { name = "JIT memory" }
+            else if line.contains("more stub memory") { name = "stubs" }
+            if let name, !name.isEmpty, !names.contains(name) { names.append(name) }
+        }
+        return names.isEmpty ? nil : names.prefix(4).joined(separator: ", ") + (names.count > 4 ? " and \(names.count - 4) more" : "")
     }
 
     private func failure(_ output: String) -> String {
@@ -386,7 +421,7 @@ final class SelfTestRunner {
         try? h.seek(toOffset: end > 4_000_000 ? end - 4_000_000 : 0)
         let all = String(decoding: (try? h.readToEnd()) ?? Data(), as: UTF8.self).split(separator: "\n")
         let starts = all.filter { $0.contains(": execve ") }
-        let rest = all.filter { !$0.contains(": execve ") }.suffix(lines)
+        let rest = all.filter { !$0.contains(": execve ") && !$0.contains("asking the debugger for") }.suffix(lines)
         return (rest.isEmpty ? "(nothing but program starts)" : rest.joined(separator: "\n"))
             + "\n--- last programs started\n" + starts.suffix(15).joined(separator: "\n")
     }
@@ -409,8 +444,10 @@ final class SelfTestRunner {
         e.timedOut ? "timed out (where programs were: in the lxl log below)" : (e.ok ? nil : "exit \(e.code)")
     }
 
+    /// (not rustc's "<jemalloc>: MADV_DONTNEED does not work" warning, which comes first under lxl)
     static func firstLine(_ s: String) -> String {
-        String(s.split(separator: "\n").first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? "").trimmingCharacters(in: .whitespaces)
+        String(s.split(separator: "\n").first { !$0.trimmingCharacters(in: .whitespaces).isEmpty && !$0.hasPrefix("<jemalloc>") } ?? "")
+            .trimmingCharacters(in: .whitespaces)
     }
 
     static func duration(_ s: TimeInterval) -> String {
