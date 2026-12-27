@@ -190,7 +190,7 @@ final class AppModel {
                 Task { @MainActor in self.phase = .installing(step, p) }
             }
             phase = .ready
-            await refreshStatus()
+            if !loadStatus() { await refreshStatus() }
             if selfTest.unfinished { selfTest.resume() }   // (its installs are its own steps)
             else if let ids = selfTestArgument, selfTest.state == nil { selfTest.start(ids) }
             else { resumePending() }
@@ -206,13 +206,45 @@ final class AppModel {
         return a[i + 1].split(separator: ",").map(String.init)
     }
 
-    func refreshStatus() async {
-        installed = await toolchains.status()
-        lspInstalled = await toolchains.lspStatus()
+    /// Runs the checks (and version commands) of every language, or of `ids` only (after an install: the language and
+    /// what it needs). Each check may start programs (a JVM, node, rust-analyzer): on the iPad each needs code memory,
+    /// so a launch does not run them but takes what the last one knew (`loadStatus`).
+    func refreshStatus(_ ids: [String]? = nil) async {
+        let i = await toolchains.status(ids), s = await toolchains.lspStatus(ids)
+        if let ids {
+            installed.merge(i) { $1 }
+            lspInstalled.merge(s) { $1 }
+            for id in ids { versions[id] = nil }
+        } else {
+            installed = i
+            lspInstalled = s
+            versions = [:]
+        }
         for l in languages.supported where installed[l.id] == true && versions[l.id] == nil {
             let v = await toolchains.version(l.id)
             versions[l.id] = v.components(separatedBy: "\n").first ?? v
         }
+        saveStatus()
+    }
+
+    /// what refreshStatus found, for the next launch, with the Debian it was found in (a new one is checked anew)
+    private struct SavedStatus: Codable { var root: Date; var installed, lsp: [String: Bool]; var versions: [String: String] }
+    static let statusKey = "languageStatus"
+
+    private func saveStatus() {
+        guard let root = linux?.setUpDate else { return }
+        let s = SavedStatus(root: root, installed: installed, lsp: lspInstalled, versions: versions)
+        UserDefaults.standard.set(try? JSONEncoder().encode(s), forKey: AppModel.statusKey)
+    }
+
+    /// at launch: the last launch's status, if it was for this Debian
+    private func loadStatus() -> Bool {
+        guard let root = linux?.setUpDate, let d = UserDefaults.standard.data(forKey: AppModel.statusKey),
+              let s = try? JSONDecoder().decode(SavedStatus.self, from: d), s.root == root else { return false }
+        installed = s.installed
+        lspInstalled = s.lsp
+        versions = s.versions
+        return true
     }
 
     // ---- languages
@@ -249,8 +281,7 @@ final class AppModel {
         relaunchSteps = relaunchSteps.filter { !res.done.contains($0) } + res.relaunch.filter { !relaunchSteps.contains($0) }
         batch.flushNow()
         installing.remove(id)
-        versions[id] = nil
-        await refreshStatus()
+        await refreshStatus(languages.withDependencies(id).map(\.id))
         let short = (linux?.missingCode ?? 0) > missingBefore
         if !short { pending.removeAll { $0 == id } }
         workspace?.toolchainInstalled()

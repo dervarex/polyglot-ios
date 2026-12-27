@@ -47,6 +47,12 @@ counterpart (`polyglot/core/src/main/kotlin/...`) is the reference: `Problems.kt
    lets StikDebug go. Nothing after this asks the debugger anything ([code-plan.md](code-plan.md)).
 4. No Debian yet → *Download and Set Up*. Otherwise (also when only unpacked: a relaunch stopped the setup)
    setting up goes on and the app is ready. Installs a relaunch stopped (`pendingInstalls`) start again.
+5. Which languages are installed (and their versions) comes from the last launch (UserDefaults `languageStatus`,
+   kept with the date of Debian's `.polyglot-rootfs`, so a new Debian is checked anew). Checks start programs
+   (a JVM, node, rust-analyzer), and on the iPad each needs code memory, so they run only after an install
+   (for that language and what it needs) and from the refresh button of the Languages page. Until 2026-12-27
+   every launch checked every language: on the iPad that charged the plan for all of them, and the self-test
+   counted their missing code against the step that ran first.
 
 **Relaunch**: when a program found no prepared code memory (`pg_missing() > 0`, checked on each lxl log line),
 the plan is written and a banner asks for a relaunch through StikDebug. The plan is also written when the app

@@ -49,6 +49,18 @@ final class SelfTestRunner {
     private(set) var current: String?
     private(set) var running = false { didSet { app.keepAwake() } }
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// when the running step started, and its own task (Skip cancels only that)
+    private(set) var stepStarted: Date?
+    @ObservationIgnored private var stepTask: Task<(Bool, String), Never>?
+    @ObservationIgnored private var skipped = false
+
+    /// stops the running step and goes on with the next; the report gets where every program was (a step that hangs)
+    func skipStep() {
+        guard let t = stepTask, !skipped else { return }
+        pg_dump()
+        skipped = true
+        t.cancel()
+    }
     let stateURL: URL
     let reportURL: URL
 
@@ -164,9 +176,21 @@ final class SelfTestRunner {
                 current = step.name
                 let before = app.linux?.missingCode ?? 0, mark = logSize()
                 let t0 = Date(), out = TextSink()
-                let (ok, detail) = await perform(step, out)
+                skipped = false
+                stepStarted = t0
+                let child = Task { await self.perform(step, out) }
+                stepTask = child
+                let (ok, detail) = await withTaskCancellationHandler { await child.value } onCancel: { child.cancel() }
+                stepTask = nil
+                stepStarted = nil
                 if Task.isCancelled { break }
                 let took = SelfTestRunner.duration(Date().timeIntervalSince(t0))
+                if skipped {
+                    try? await Task.sleep(nanoseconds: 500_000_000)   // (the dump's last lines)
+                    record(step.name, "skip", "\(took), skipped by hand (where programs were: below)", failure(out.text, log: 400))
+                    advance()
+                    continue
+                }
                 if (app.linux?.missingCode ?? 0) > before {
                     let what = missedInLog(since: mark) ?? SelfTestRunner.missing(out.text)
                     if state!.tries < SelfTestRunner.maxTries {
@@ -401,13 +425,13 @@ final class SelfTestRunner {
         return names.isEmpty ? nil : names.prefix(4).joined(separator: ", ") + (names.count > 4 ? " and \(names.count - 4) more" : "")
     }
 
-    private func failure(_ output: String) -> String {
+    private func failure(_ output: String, log: Int = 200) -> String {
         let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
         // (apt's real error is often far above its last lines: "dpkg: error processing archive ...")
         let errors = lines.filter { $0.range(of: SelfTestRunner.errorWords, options: [.regularExpression, .caseInsensitive]) != nil }.suffix(60)
         return "--- output lines that look like errors (last 60)\n" + errors.joined(separator: "\n")
             + "\n--- output (last 80 lines)\n" + lines.suffix(80).joined(separator: "\n")
-            + "\n--- lxl log (last 200 lines)\n" + logTail(200)
+            + "\n--- lxl log (last \(log) lines)\n" + logTail(log)
     }
 
     static let errorWords = #"error|fail|fatal|denied|not permitted|segmentation|signal|killed|abort|cannot|unable|no such|lxl:|panic|exception"#

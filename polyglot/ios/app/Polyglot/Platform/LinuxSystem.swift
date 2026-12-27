@@ -25,6 +25,8 @@ final class LinuxSystem: LinuxRunner {
 
     var extracted: Bool { fm.fileExists(atPath: root.appendingPathComponent(".polyglot-extracted").path) }
     var setUp: Bool { fm.fileExists(atPath: root.appendingPathComponent(".polyglot-rootfs").path) }
+    /// when this Debian was set up (its marker file's date): saved language status belongs to one Debian
+    var setUpDate: Date? { (try? fm.attributesOfItem(atPath: root.appendingPathComponent(".polyglot-rootfs").path))?[.creationDate] as? Date }
 
     func hostURL(_ guest: String) -> URL {
         if guest == Paths.guestProjects || guest.hasPrefix(Paths.guestProjects + "/") {

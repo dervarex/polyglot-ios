@@ -19,6 +19,14 @@ struct SelfTestView: View {
                     let n = t.steps.count, i = min((t.state?.next ?? 0) + 1, n)
                     LabeledContent("Step \(i) of \(n)", value: t.current ?? "")
                     ProgressView(value: Double(i - 1), total: Double(max(n, 1)))
+                    if let since = t.stepStarted {
+                        TimelineView(.periodic(from: since, by: 1)) { ctx in
+                            LabeledContent("This step", value: SelfTestRunner.duration(ctx.date.timeIntervalSince(since)))
+                        }
+                        Text("A step stops by itself after its time limit (builds 20 min, installs 45 min). If one seems stuck, Skip This Step: the report then shows where every program was.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        Button("Skip This Step") { t.skipStep() }
+                    }
                     Button("Stop Self-Test", role: .destructive) { t.stop() }
                 }
             } else if t.unfinished {

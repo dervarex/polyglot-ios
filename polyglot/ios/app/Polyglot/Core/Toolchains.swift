@@ -16,17 +16,21 @@ final class Toolchains {
         self.linux = linux; self.languages = languages; self.optDir = optDir; self.libSh = libSh; self.iosLibSh = iosLibSh
     }
 
-    /// Installed state of every supported language and component, with one start of bash.
-    func status() async -> [String: Bool] {
-        let script = languages.all.filter { $0.spec.isSupported }.map { l in
+    /// Installed state of every supported language and component (or of `ids`), with one start of bash.
+    func status(_ ids: [String]? = nil) async -> [String: Bool] {
+        let list = languages.all.filter { $0.spec.isSupported && (ids?.contains($0.id) ?? true) }
+        guard !list.isEmpty else { return [:] }
+        let script = list.map { l in
             "if ( \(l.spec.check) ) >/dev/null 2>&1; then echo \"@@ \(l.id) 1\"; else echo \"@@ \(l.id) 0\"; fi"
         }.joined(separator: "\n")
         return Toolchains.parseMarks(await linux.exec(script, timeout: 120).output)
     }
 
-    /// Language servers installed (per language that has one).
-    func lspStatus() async -> [String: Bool] {
-        let script = languages.languages.filter { $0.spec.lsp != nil && $0.spec.isSupported }.map { l in
+    /// Language servers installed (per language that has one; or of `ids`).
+    func lspStatus(_ ids: [String]? = nil) async -> [String: Bool] {
+        let list = languages.languages.filter { $0.spec.lsp != nil && $0.spec.isSupported && (ids?.contains($0.id) ?? true) }
+        guard !list.isEmpty else { return [:] }
+        let script = list.map { l in
             "if ( \(l.spec.lsp!.check) ) >/dev/null 2>&1; then echo \"@@ \(l.id) 1\"; else echo \"@@ \(l.id) 0\"; fi"
         }.joined(separator: "\n")
         return Toolchains.parseMarks(await linux.exec(script, timeout: 120).output)
@@ -83,7 +87,9 @@ final class Toolchains {
     func install(_ id: String, force: Bool = false, again: Set<String> = [], timeout: TimeInterval? = nil,
                  onOutput: @escaping (String) -> Void) async -> InstallResult {
         await installLock.run(waiting: { onOutput("==> Waiting for the other install to finish\n") }) {
-            var state = await status()
+            // (only these: the others' checks start their programs, a JVM or node, for nothing)
+            let deps = languages.withDependencies(id).map(\.id)
+            var state = await status(deps)
             var res = InstallResult()
             for l in languages.withDependencies(id) {
                 if state[l.id] == true && !(force && l.id == id) && !again.contains(l.id) { continue }
@@ -104,7 +110,7 @@ final class Toolchains {
                     res.relaunch.append(l.id)
                     if !checked {
                         onOutput("==> \(l.name): installed; it runs once Polyglot is opened again through StikDebug (code memory)\n")
-                        state = await status()
+                        state.merge(await status([l.id])) { $1 }
                         continue
                     }
                 } else { res.done.append(l.id) }
@@ -112,7 +118,7 @@ final class Toolchains {
                     onOutput("==> \(l.name): installed, but its check still fails: \(l.spec.check)\n"); return res
                 }
                 onOutput("==> \(l.name) ready\n")
-                state = await status()
+                state.merge(await status([l.id])) { $1 }
             }
             res.ok = res.relaunch.isEmpty || state[id] == true
             return res
