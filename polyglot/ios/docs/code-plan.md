@@ -36,9 +36,22 @@ cannot be prepared by a script that has already detached."
    Budget: `LXL_PLAN_MAX_MB` (default 1536; the app sets half of what iOS says is free at launch, 512 to 1536 MB,
    shown in Settings → "Prepared at launch" as "budget N MB of M MB free"), and at most 1024 spans (`NSPAN` in code.c; 512 until 2026-12-26, which
    a Mac run of every language reached; wanted spans beyond it are logged: "plan: N more spans wanted than …").
-   Entries unused for 10 launches are dropped.
-   **When something cannot be made**, the rest still is: a span with no address space below 64 GB (`place()`
-   first asks the system, then from 4 GB up, because the iPad faulted on code above 64 GB), or a region the
+   Entries unused for 40 launches are dropped (10 until 2026-12-29: the self-test relaunched 16 times in 20 minutes
+   and dpkg-deb was gone from the plan). Stub pools that ran out grow fourfold at the next launch (twice as big
+   took the language servers two relaunches each).
+   **Where**: code must stay below 64 GB (the iPad faulted on code at 0x70_0000_0000, where the system puts big
+   requests). `place()` walks the VM map (`vm_region_64`), takes the lowest free range from 4 GB up where the span
+   fits, and maps it at that exact address (`vm_allocate` FIXED: never over anything). The code caches' reservations
+   (jit.c) use the same rule (`code_place`). Code is packed at the bottom so the rest of the low address space stays
+   in one piece: the JVM wants it for its heap (ending at 32 GB, for zero-based compressed pointers) and right
+   after it the 1 GB class space, else a 4 GB-aligned address. On 2026-12-27/28 `place()` instead took the
+   system's offer and, if that was above 64 GB, retried with hints at 4, 6, 8 … 62 GB. The kernel takes a hint only
+   when that exact range is free, so spans sat on those boundaries. Java then failed with "Could not allocate
+   compressed class space: 1073741824 bytes", and once the 30 boundaries were taken even 3 MB spans found no room.
+   When nothing fits, the log has "no room for N MB of code below 64 GB" and, once a launch, "address space below
+   64 GB: …" (free ranges and the big regions with their VM tags). `LXL_CODE_HIGH=0x1000000000` applies the same
+   limit on Linux, to test this under qemu.
+   **When something cannot be made**, the rest still is: a span with no room below 64 GB, or a region the
    debugger did not make. Such entries are written back to the plan as they were (`carried` in code.c), so the
    next launch tries them again. The log line says so ("N spans (M MB) not made: …, kept in the plan"), and so
    does Settings ("NOT made: see the lxl log"). Until 2026-12-27 one failed placement stopped every debugger

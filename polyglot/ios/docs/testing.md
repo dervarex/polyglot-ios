@@ -166,8 +166,12 @@ not the project list, actions through `Projects.command`/`script`):
   e2e's, relaunches, and for each failure the output lines that look like errors, its last 80 lines, and the
   last 200 lines of `lxl.log` that are not "program started" (`LXL_LOG_EXEC`) lines, then the last 15 of those.
   A step that hits its time limit is stopped after `pg_dump`, so the log ends with where every thread was.
-  While a step runs, the page shows how long it has been running and a *Skip This Step* button: it calls
+  While a step runs, the page shows how long it has been running and a *Skip This Step* button (usable after 5 s
+  of a step, so that a second tap does not skip the next one): it calls
   `pg_dump`, stops only that step (a task of its own), and records it as `skip` with the last 400 log lines.
+  The report prints the details of every result that has them: failures, steps skipped by hand (with where every
+  program was) and relaunches (lxl's lines about the missing code memory). It is written again whenever the page
+  opens, so a run from an older build gets what the newer one adds.
   A relaunch result names what lxl's log says was missing during the step (`needs code memory that was not
   prepared`; programs themselves only say "failed to map segment"). Each launch line also lists the log's
   preparation problems (spans not made, no room below 64 GB, the debugger refusing or gone).

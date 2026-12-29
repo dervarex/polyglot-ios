@@ -346,8 +346,9 @@ int jit_plan_prepare(long *nregions, uint64_t *bytes) {
                 if (e > r[m - 1][0] + r[m - 1][1]) r[m - 1][1] = e - r[m - 1][0];
             } else { r[m][0] = r[k][0]; r[m][1] = r[k][1]; m++; }
         }
-        uint8_t *base = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
-        if (base == MAP_FAILED) { bad = 1; continue; }
+        /* (where code can run: below 64 GB on the iPad, code.c) */
+        uint8_t *base = code_place(size);
+        if (!base) { bad = 1; continue; }
         struct resv *v = &resvs[slot];
         memset(v, 0, sizeof *v);
         int k;

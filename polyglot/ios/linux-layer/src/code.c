@@ -431,7 +431,9 @@ static int plan_dirty;   /* (fit_always, LXL_FIT=1: fit before making a new span
 static long launch_no = 1;
 static char plan_file[1024];
 static double last_save;
-#define PLAN_KEEP 10                /* launches a span stays in the plan without being used */
+#define PLAN_KEEP 40                /* launches a span stays in the plan without being used (10 until 2026-12-29: a self-test
+                                     * relaunched 16 times in 20 minutes and dpkg-deb, last used before, was gone; the budget
+                                     * keeps the most recently used first anyway) */
 static char (*wanted)[256];         /* files that found no code memory (with what they need): next launch */
 static int nwanted;
 
@@ -539,49 +541,135 @@ static int test_fail(const char *name, int *calls) {
     return 0;
 }
 
-/* total bytes at a place the system picks, such that lo + img is a multiple of align (no-access) */
+static uint8_t *map_free_at(uint8_t *addr, size_t len);
+
+/* Code must stay below CODE_HIGH on Apple (LXL_ALLOW_HIGH=1: anywhere); LXL_CODE_HIGH=<address> sets a limit
+ * elsewhere too, to test the placement below under qemu. 0: no limit. */
+static uint64_t code_high(void) {
+    const char *e = getenv("LXL_CODE_HIGH");
+    if (e) return strtoull(e, NULL, 0);
+#ifdef __APPLE__
+    if (!getenv("LXL_ALLOW_HIGH")) return CODE_HIGH;
+#endif
+    return 0;
+}
+
+/* The free address ranges from 4 GB up to high, lowest first (Apple: the task's VM regions; Linux: /proc/self/maps) */
+static int free_below(uint64_t high, uint64_t (*h)[2], int max) {
+    int n = 0;
+    uint64_t prev = 0x100000000ull;
+#ifdef __APPLE__
+    vm_address_t a = 0;
+    for (;;) {
+        vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t obj = MACH_PORT_NULL;
+        if (vm_region_64(mach_task_self(), &a, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
+        if (a >= high) break;
+        if (a > prev && n < max) { h[n][0] = prev; h[n][1] = a; n++; }
+        if (a + size > prev) prev = a + size;
+        a += size;
+    }
+#else
+    FILE *f = fopen("/proc/self/maps", "r");
+    char line[512];
+    while (f && fgets(line, sizeof line, f)) {
+        unsigned long long lo, hi;
+        if (sscanf(line, "%llx-%llx", &lo, &hi) != 2) continue;
+        if (lo >= high) break;
+        if (lo > prev && n < max) { h[n][0] = prev; h[n][1] = lo; n++; }
+        if (hi > prev) prev = hi;
+    }
+    if (f) fclose(f);
+#endif
+    if (prev < high && n < max) { h[n][0] = prev; h[n][1] = high; n++; }
+    return n;
+}
+
+/* what the address space below high looks like (logged once a launch, when code found no room there) */
+static int vm_logged;
+static void log_address_space(uint64_t high) {
+    if (vm_logged++) return;
+    static uint64_t h[2048][2];
+    int n = free_below(high, h, 2048);
+    uint64_t free = 0, big[6][2] = {{0}};
+    for (int i = 0; i < n; i++) {
+        uint64_t len = h[i][1] - h[i][0];
+        free += len;
+        for (int k = 0; k < 6; k++)
+            if (len > big[k][1] - big[k][0]) { memmove(big[k + 1], big[k], (size_t)(5 - k) * sizeof big[0]); big[k][0] = h[i][0]; big[k][1] = h[i][1]; break; }
+    }
+    char b[700];
+    int w = snprintf(b, sizeof b, "address space below %llu GB: %llu MB free in %d ranges; largest:", (unsigned long long)(high >> 30),
+                     (unsigned long long)(free >> 20), n);
+    for (int k = 0; k < 6 && big[k][1] && w < 600; k++)
+        w += snprintf(b + w, sizeof b - w, " %llu MB at %#llx,", (unsigned long long)((big[k][1] - big[k][0]) >> 20), (unsigned long long)big[k][0]);
+#ifdef __APPLE__
+    /* and the big regions in it, with their kind (VM_MEMORY_* tag: 30 stack, 32/35 shared region, 1-12 malloc) */
+    w += snprintf(b + w, sizeof b - w, " regions of 256 MB and more:");
+    vm_address_t a = 0x100000000ull;
+    while (a < high && w < 650) {
+        vm_size_t size = 0;
+        natural_t depth = 0;
+        struct vm_region_submap_info_64 info;
+        mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+        if (vm_region_recurse_64(mach_task_self(), &a, &size, &depth, (vm_region_recurse_info_t)&info, &cnt) != KERN_SUCCESS) break;
+        if (a >= high) break;
+        if (size >= (256u << 20)) w += snprintf(b + w, sizeof b - w, " %#llx %llu MB tag %u,", (unsigned long long)a, (unsigned long long)(size >> 20), info.user_tag);
+        a += size;
+    }
+#endif
+    lxl_log("%s", b);
+}
+
+/* total bytes, no-access, such that lo + img is a multiple of align: where the system picks, or below code_high(),
+ * in the lowest free range where it fits, at an exact address (never over anything). (Until 2026-12-29 lxl took
+ * what the system offered and, when that was above 64 GB, asked again with hints at 4, 6, 8 ... GB: the kernel
+ * takes a hint only where that exact range is free, so spans landed on those boundaries, where the JVM looks for
+ * its heap and class space (4 GB-aligned, 32 GB), and Java no longer started: "Could not allocate compressed class
+ * space". Packed from the bottom, code leaves the rest of the low address space in one piece.) */
 static uint8_t *place(size_t total, size_t img, size_t align) {
     if (test_fail("LXL_TEST_FAIL_PLACE", &place_calls)) {
         lxl_log("(test) no place for %zu MB", total >> 20);
         errno = ENOMEM;
         return NULL;
     }
-    uint8_t *m = mmap(NULL, total + align, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
-#ifdef __APPLE__
-    /* (code above 64 GB faults on the iPad, and the system may offer that for a big request while there is room
-     * further down: ask from low addresses up, the kernel takes the first hole at or above a hint) */
-    if (m != MAP_FAILED && (uint64_t)(uintptr_t)m + total + align > CODE_HIGH && !getenv("LXL_ALLOW_HIGH")) {
-        uint8_t *offered = m;
-        munmap(m, total + align);
-        m = MAP_FAILED;
-        for (uint64_t h = 0x100000000ull; m == MAP_FAILED && h + total + align <= CODE_HIGH; h += 0x80000000ull) {
-            void *t = mmap((void *)(uintptr_t)h, total + align, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
-            if (t == MAP_FAILED) continue;
-            if ((uint64_t)(uintptr_t)t + total + align <= CODE_HIGH) m = t;
-            else munmap(t, total + align);
-        }
-        if (m == MAP_FAILED) {
-            lxl_log("no room for %zu MB of code below 64 GB (the system offered %p; code up there faulted on the iPad)",
-                    total >> 20, offered);
-            errno = ENOMEM;
-            return NULL;
+    uint64_t high = code_high();
+    if (!high) {
+        uint8_t *m = mmap(NULL, total + align, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (m == MAP_FAILED) return NULL;
+        uint8_t *lo = (uint8_t *)(uintptr_t)(round_up((uint64_t)(uintptr_t)m + img, align) - img);
+        if (lo > m) munmap(m, (size_t)(lo - m));
+        if (m + total + align > lo + total) munmap(lo + total, (size_t)(m + total + align - (lo + total)));
+        return lo;
+    }
+    static uint64_t h[2048][2];   /* (under the code lock) */
+    int n = free_below(high, h, 2048);
+    for (int i = 0; i < n; i++) {
+        uint64_t lo = round_up(h[i][0] + img, align) - img;
+        if (lo < h[i][0]) continue;
+        /* (a range the kernel will not give: the next aligned place, at most a few times) */
+        for (int t = 0; t < 4 && lo + total <= h[i][1]; t++, lo += align) {
+            uint8_t *m = map_free_at((uint8_t *)(uintptr_t)lo, total);
+            if (!m) continue;
+            if (mprotect(m, total, PROT_NONE) != 0) { munmap(m, total); continue; }
+            return m;
         }
     }
-#endif
-    if (m == MAP_FAILED) return NULL;
-    uint8_t *lo = (uint8_t *)(uintptr_t)(round_up((uint64_t)(uintptr_t)m + img, align) - img);
-    if (lo > m) munmap(m, (size_t)(lo - m));
-    if (m + total + align > lo + total) munmap(lo + total, (size_t)(m + total + align - (lo + total)));
-#ifdef __APPLE__
-    if ((uint64_t)(uintptr_t)lo + total > CODE_HIGH && !getenv("LXL_ALLOW_HIGH")) {
-        munmap(lo, total);
-        lxl_log("no room for %zu MB of code below 64 GB (the system offered %p; code up there faulted on the iPad)",
-                total >> 20, lo);
-        errno = ENOMEM;
-        return NULL;
-    }
-#endif
-    return lo;
+    lxl_log("no room for %zu MB of code below %llu GB (code above 64 GB faulted on the iPad)", total >> 20,
+            (unsigned long long)(high >> 30));
+    log_address_space(high);
+    errno = ENOMEM;
+    return NULL;
+}
+
+/* for jit.c: a code cache's reservation (no-access) where code can run, or NULL */
+uint8_t *code_place(size_t len) {
+    lk();
+    uint8_t *r = place(len, 0, 16384);
+    ul();
+    return r;
 }
 
 static size_t pool_for(size_t len) {   /* rustc 1.85: 2.3 MB of stubs for 209 MB of code memory with len/8 pools;
@@ -2378,7 +2466,7 @@ int code_plan_prepare(const char *path, char *msg, size_t msgsz) {
     if (msg && msgsz) msg[0] = 0;
     if (!txm) return 0;
     if (!lxl_page) lxl_page = (size_t)getpagesize();   /* (also before a session: the first launch has no Linux root yet) */
-    place_calls = region_calls = 0;
+    place_calls = region_calls = vm_logged = 0;
     for (int i = 0; i < ncarried; i++) free(carried[i].line);
     ncarried = 0;
     struct pent *e = calloc(NSPAN, sizeof *e);
@@ -2486,8 +2574,10 @@ int code_plan_prepare(const char *path, char *msg, size_t msgsz) {
         if (p->keyed && (p->used_lo || p->used_hi)) {   /* pools as big as twice what loads used, at least 64 KB */
             size_t a = round_up(p->used_lo * 2 < SPAN_ALIGN ? SPAN_ALIGN : p->used_lo * 2, SPAN_ALIGN);
             size_t b = round_up(p->used_hi * 2 < SPAN_ALIGN ? SPAN_ALIGN : p->used_hi * 2, SPAN_ALIGN);
-            /* a pool used up: that load failed or needed more (with the debugger: extra pools) */
-            size_t g = pool_for(p->len), glo = p->pool_lo * 2 > g ? p->pool_lo * 2 : g, ghi = p->pool_hi * 2 > g ? p->pool_hi * 2 : g;
+            /* a pool used up: that load failed or needed more (with the debugger: extra pools). Four times as big: a
+             * load that ran out stopped there, so what it used says little about what it needs (twice took the iPad's
+             * language servers two relaunches each, 2026-12-29) */
+            size_t g = pool_for(p->len), glo = p->pool_lo * 4 > g ? p->pool_lo * 4 : g, ghi = p->pool_hi * 4 > g ? p->pool_hi * 4 : g;
             if (p->used_lo + 8192 > p->pool_lo) p->pool_lo = glo > (16u << 20) ? (16u << 20) : glo;
             else if (a < p->pool_lo) p->pool_lo = a;
             if (p->used_hi + 8192 > p->pool_hi) p->pool_hi = ghi > (16u << 20) ? (16u << 20) : ghi;

@@ -286,7 +286,10 @@ final class LinuxSystem: LinuxRunner {
     func process(_ command: String, cwd: String, env: [String: String] = [:], onError: @escaping (String) -> Void) -> LinuxProcess? {
         var inp: [Int32] = [0, 0], out: [Int32] = [0, 0], err: [Int32] = [0, 0]
         guard pipe(&inp) == 0, pipe(&out) == 0, pipe(&err) == 0 else { return nil }
-        let pid = spawn(["/bin/bash", "-l", "-c", "exec " + command], env: env, cwd: cwd, fds: (inp[0], out[1], err[1]))
+        // (exec only before one plain command: Python's is "if [ -d .venv ]; then ...; fi; exec pylsp", and "exec if"
+        // is a syntax error; until 2026-12-29 its language server never started on the iPad)
+        let simple = command.range(of: #"[;&|\n]|^\s*((if|for|while|until|case|exec)\b|[{(])"#, options: .regularExpression) == nil
+        let pid = spawn(["/bin/bash", "-l", "-c", simple ? "exec " + command : command], env: env, cwd: cwd, fds: (inp[0], out[1], err[1]))
         close(inp[0]); close(out[1]); close(err[1])
         guard let pid else { close(inp[1]); close(out[0]); close(err[0]); return nil }
         let errHandle = FileHandle(fileDescriptor: err[0], closeOnDealloc: true)

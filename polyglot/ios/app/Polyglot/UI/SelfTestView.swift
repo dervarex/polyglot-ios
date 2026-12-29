@@ -21,11 +21,13 @@ struct SelfTestView: View {
                     ProgressView(value: Double(i - 1), total: Double(max(n, 1)))
                     if let since = t.stepStarted {
                         TimelineView(.periodic(from: since, by: 1)) { ctx in
-                            LabeledContent("This step", value: SelfTestRunner.duration(ctx.date.timeIntervalSince(since)))
+                            let s = ctx.date.timeIntervalSince(since)
+                            LabeledContent("This step", value: SelfTestRunner.duration(s))
+                            Text("A step stops by itself after its time limit (builds 20 min, installs 45 min). If one seems stuck, Skip This Step: the report then shows where every program was.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            // (not in a step's first seconds: a second tap would skip the next one)
+                            Button("Skip This Step") { t.skipStep() }.disabled(s < 5)
                         }
-                        Text("A step stops by itself after its time limit (builds 20 min, installs 45 min). If one seems stuck, Skip This Step: the report then shows where every program was.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                        Button("Skip This Step") { t.skipStep() }
                     }
                     Button("Stop Self-Test", role: .destructive) { t.stop() }
                 }
@@ -75,11 +77,12 @@ struct SelfTestView: View {
                     ShareLink(item: t.reportURL) { Label("Share Report", systemImage: "square.and.arrow.up") }
                     LogShareLink()
                     if !t.running { Button("Discard Results", role: .destructive) { confirmDiscard = true } }
-                } footer: { Text("The report has every step, and for each failure its output and the end of the lxl log.") }
+                } footer: { Text("The report has every step; for each failure and each step skipped by hand, its output and the end of the lxl log (with where every program was).") }
             }
         }
         .navigationTitle("Self-Test")
         .onAppear {
+            if !t.running { t.writeReport() }   // (a report from an older build gets what this one adds)
             if chosen.isEmpty { chosen = Set(t.state?.languages ?? app.languages.supported.map(\.id)) }
             t.writeReport()
         }

@@ -45,6 +45,7 @@ uint8_t *code_txm_region(uint8_t *at, size_t size, uint8_t **alias);   /* execut
 struct code_txm_stats { long regions, brks, reused; uint64_t lo, hi, bytes, pool_size, pool_used; };
 void code_txm_stats(struct code_txm_stats *t);
 int code_in_arena(const void *p, size_t len);
+uint8_t *code_place(size_t len);   /* no-access address space where code can run (below 64 GB on the iPad) */
 uint8_t *code_dual_map(uint8_t *at, size_t size, uint8_t **alias);   /* RX at at (or anywhere) + RW alias, in any mode */
 
 /* jit.c: write+exec memory for programs that generate code (the JVM) */

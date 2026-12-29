@@ -195,7 +195,7 @@ final class SelfTestRunner {
                     let what = missedInLog(since: mark) ?? SelfTestRunner.missing(out.text)
                     if state!.tries < SelfTestRunner.maxTries {
                         state!.relaunches.append("\(step.name) [\(what)]")
-                        record(step.name, "relaunch", "\(took), code memory missing (\(what)): runs again after the relaunch", nil)
+                        record(step.name, "relaunch", "\(took), code memory missing (\(what)): runs again after the relaunch", missingLines(since: mark))
                         stopForRelaunch()
                         return
                     }
@@ -371,12 +371,16 @@ final class SelfTestRunner {
             t += "\nnot run yet: " + all[s.next...].map(\.name).joined(separator: ", ") + "\n"
         }
         let failed = s.results.filter { $0.status == "FAIL" }
-        let ok = s.results.filter { $0.status == "ok" }.count, skipped = s.results.filter { $0.status == "skip" }.count
+        let ok = s.results.filter { $0.status == "ok" }.count
+        let byHand = s.results.filter { $0.status == "skip" && $0.detail.contains("by hand") }.count
+        let skipped = s.results.filter { $0.status == "skip" }.count - byHand
         t += "\nrelaunches (steps run again after code memory was missing): \(s.relaunches.count)" + (s.relaunches.isEmpty ? "" : ": " + s.relaunches.joined(separator: ", "))
         t += "\n\(ok) ok, \(failed.count) failed" + (failed.isEmpty ? "" : ": " + failed.map(\.name).joined(separator: ", "))
-        t += (skipped > 0 ? ", \(skipped) skipped (an install they need failed)" : "") + "\n"
-        for f in failed where f.details != nil {
-            t += "\n\n=== \(f.name) (\(f.detail))\n" + f.details!
+        t += (skipped > 0 ? ", \(skipped) skipped (an install they need failed)" : "")
+            + (byHand > 0 ? ", \(byHand) skipped by hand" : "") + "\n"
+        // (failures, steps skipped by hand with where programs were, and what relaunches found missing)
+        for f in s.results where f.details != nil {
+            t += "\n\n=== \(f.status) \(f.name) (\(f.detail))\n" + f.details!
         }
         return t
     }
@@ -405,6 +409,21 @@ final class SelfTestRunner {
         guard let url = app.lxlLogFile, let h = try? FileHandle(forReadingFrom: url) else { return [] }
         defer { try? h.close() }
         return String(decoding: (try? h.read(upToCount: bytes)) ?? Data(), as: UTF8.self).split(separator: "\n")
+    }
+
+    /// lxl's lines about missing code memory while a step ran (for a relaunch: which file, how much, which pool)
+    private func missingLines(since mark: UInt64) -> String? {
+        guard let url = app.lxlLogFile, let h = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? h.close() }
+        let end = (try? h.seekToEnd()) ?? 0
+        try? h.seek(toOffset: max(mark, end > 4_000_000 ? end - 4_000_000 : 0))
+        var seen = Set<Substring>(), out: [Substring] = []
+        for line in String(decoding: (try? h.readToEnd()) ?? Data(), as: UTF8.self).split(separator: "\n")
+        where line.range(of: #"not prepared|stub memory|no room|no address space|fitted|cannot load code"#, options: .regularExpression) != nil {
+            let text = line.drop { $0 != " " }   // (without the time: the same line from several processes once)
+            if seen.insert(text).inserted { out.append(line) }
+        }
+        return out.isEmpty ? nil : "--- lxl log lines about missing code memory\n" + out.suffix(30).joined(separator: "\n")
     }
 
     /// what lxl found missing while a step ran (its log names the file; the program itself only says "failed to map")
