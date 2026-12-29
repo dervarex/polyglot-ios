@@ -166,6 +166,10 @@ not the project list, actions through `Projects.command`/`script`):
   e2e's, relaunches, and for each failure the output lines that look like errors, its last 80 lines, and the
   last 200 lines of `lxl.log` that are not "program started" (`LXL_LOG_EXEC`) lines, then the last 15 of those.
   A step that hits its time limit is stopped after `pg_dump`, so the log ends with where every thread was.
+  A step that passes while code memory was missing is recorded as ok, with what was missing (the plan prepares it
+  at the next launch); only a failed step, or an install (a package script may have failed), asks for a relaunch.
+  Until 2026-12-29 every miss did: 7 of the 12 relaunches of an all-language run on the iPad were stub memory
+  that ran short while language servers worked anyway.
   While a step runs, the page shows how long it has been running and a *Skip This Step* button (usable after 5 s
   of a step, so that a second tap does not skip the next one): it calls
   `pg_dump`, stops only that step (a task of its own), and records it as `skip` with the last 400 log lines.

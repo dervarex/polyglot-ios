@@ -191,7 +191,15 @@ final class SelfTestRunner {
                     advance()
                     continue
                 }
-                if (app.linux?.missingCode ?? 0) > before {
+                var isInstall = false
+                if case .install = step.kind { isInstall = true }   // (a package script may have failed: installs redo it)
+                if (app.linux?.missingCode ?? 0) > before, ok, !isInstall {
+                    // (it worked all the same, e.g. stub memory that ran short while a program ran: the plan has what
+                    // was missing for the next launch, no relaunch for it; until 2026-12-29 that cost 7 of 12 on the iPad)
+                    let what = missedInLog(since: mark) ?? SelfTestRunner.missing(out.text)
+                    record(step.name, "ok", took + (detail.isEmpty ? "" : ", " + detail) + "; code memory was missing (\(what)): prepared at the next launch",
+                           missingLines(since: mark))
+                } else if (app.linux?.missingCode ?? 0) > before {
                     let what = missedInLog(since: mark) ?? SelfTestRunner.missing(out.text)
                     if state!.tries < SelfTestRunner.maxTries {
                         state!.relaunches.append("\(step.name) [\(what)]")
