@@ -157,6 +157,12 @@ main thread on its own, and the setup screen built its Share button's text by jo
 at every redraw. Now the lines come in batches a few times a second (`LineBatch`, `lxlLogLines`) and Share
 shares `Documents/lxl.log`. (Whether that was all of the hang is not confirmed on the iPad yet.)
 
+**A build hangs in the app but passes from the command line (cmake, until 2026-12-29)** → The dump showed cmake
+in system call 22 (`epoll_pwait`) and its child clang already ended. Program threads had inherited a GCD
+thread's signal mask, so lxl's wake-up signal (SIGUSR1) never reached them. Fixed in `lxl_thread_altstack`; lxl
+logs "program threads were started with SIGUSR1 blocked" when it unblocks them. A program that waits in
+epoll/poll/futex for something that has already happened: think of signals first.
+
 **"JIT is needed"** → No debugger attached. Launch through StikDebug with `universal.js` ([device.md](device.md)).
 **"Polyglot ended while asking the debugger for code memory last time"** → The probe's `brk #0xf00d` killed the
 app (the debugger was attached without the script). Attach with the script, then *Check Again*.

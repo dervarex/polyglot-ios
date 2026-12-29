@@ -107,7 +107,13 @@ and feeds a canned terminal. CI uses it for simulator screenshots. lxl itself is
 - UI and models: main actor.
 - `LinuxSystem.exec` polls pipes on a background thread and ends with `pg_wait`. A timeout first writes `pg_dump` (every Linux process and where each thread is) into the lxl log, then kills everything the program started. First start: `setup.sh` gets 3 tries of a minute (it takes a second; it hung on the Mac test machine, see testing.md).
 - Each Linux thread is a host pthread created by lxl. Kicks between them use `SIGUSR1` (`KICK_SIG`). So the
-  app must not use SIGUSR1 itself.
+  app must not use SIGUSR1 itself. A thread stopped for a fork gets `SIGUSR2` (`HOLD_SIG`).
+- A new pthread starts with its creator's signal mask. The app starts programs from Swift/GCD worker threads,
+  which block most signals. So `lxl_thread_altstack(1)` (the first thing every program thread does) unblocks
+  SIGUSR1, SIGUSR2 and the crash signals. Before that, a kick never woke a thread waiting in epoll/poll:
+  cmake (libuv) waited forever for a child that had ended (build 41 on the iPad, run 52541951606 in the
+  simulator), while the command-line runs (main thread, nothing blocked) passed. `LXL_TEST_BLOCK_SIGNALS=1`
+  makes the command-line lxl start that way, to test it under qemu.
 - `TerminalProcess` has a reader thread on the tty's output fd. It hands bytes to the main actor
   (`TerminalSession.feed` → SwiftTerm).
 

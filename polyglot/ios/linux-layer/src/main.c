@@ -199,6 +199,20 @@ static void on_crash(int sig, siginfo_t *si, void *ctx) {
 
 void lxl_thread_altstack(int on) {   /* each program thread handles its crashes on its own small stack */
     static __thread void *mine;
+    if (on) {
+        /* and takes the signals lxl uses. A thread starts with its creator's signal mask, and in the app the first
+         * one is started from a GCD worker thread, which blocks most signals: SIGUSR1 then never woke a thread
+         * waiting in epoll/poll for a signal (cmake waited forever for a child that had ended) */
+        sigset_t s;
+        sigemptyset(&s);
+        int sigs[] = { SIGUSR1, SIGUSR2, SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE, SIGSYS };
+        for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) sigaddset(&s, sigs[i]);
+        sigset_t old;
+        pthread_sigmask(SIG_UNBLOCK, &s, &old);
+        static int told;
+        if (sigismember(&old, SIGUSR1) && !__atomic_exchange_n(&told, 1, __ATOMIC_SEQ_CST))
+            lxl_log("program threads were started with SIGUSR1 blocked (a GCD thread's mask): unblocked now");
+    }
     if (on && !mine) {
         mine = malloc(128 * 1024);
         if (!mine) return;
@@ -625,6 +639,11 @@ int main(int argc, char **argv) {
     o.env = env;
     o.argv = argv + i;
     if (getenv("LXL_FAKE_TXM")) code_set_txm(1);
+    if (getenv("LXL_TEST_BLOCK_SIGNALS")) {   /* test: start as from an iOS app's GCD worker thread, which blocks most signals */
+        sigset_t all;
+        sigfillset(&all);
+        pthread_sigmask(SIG_BLOCK, &all, NULL);
+    }
     int code = lxl_run(&o);
     if (getenv("LXL_REPEAT")) {   /* test: run it again in the same process (memory given back in between) */
         for (int k = atoi(getenv("LXL_REPEAT")); k > 0 && code >= 0; k--) code = lxl_run(&o);
